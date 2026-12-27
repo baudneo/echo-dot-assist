@@ -84,9 +84,9 @@ static JavaVM *vm;
 static jclass c_rect, c_session, c_sc, c_surface, c_sm, c_pm_stub, c_amn, c_list, c_cn, c_intent, c_ipm_stub, c_plist,
               c_obj, c_am, c_res, c_bitmap, c_config, c_canvas, c_tpaint, c_typeface, c_textutils, c_truncate,
               c_bfactory, c_im, c_keyevent, c_clock, c_dmg, c_wm_stub, c_scb;
-static jmethodID m_below, m_rect, m_sleep, m_wake, m_bmp_copy, m_session, m_sc_init, m_open, m_close, m_layer, m_pos, m_show, m_hide, m_alpha, m_surface, m_copy,
+static jmethodID m_below, m_rect, m_sleep, m_wake, m_wake1, m_bmp_copy, m_session, m_sc_init, m_open, m_close, m_layer, m_pos, m_show, m_hide, m_alpha, m_surface, m_copy,
                  m_service, m_pm_as, m_interactive, m_amn_default, m_tasks, m_start, m_size, m_get, m_cn_pkg,
-                 m_intent0, m_intent, m_cat, m_classname, m_package, m_flags, m_ipm_as, m_query, m_plist_get,
+                 m_intent0, m_intent, m_cat, m_classname, m_package, m_flags, m_ipm_as, m_query, m_query1, m_plist_get,
                  m_tostring, m_am_init, m_am_add, m_am_close, m_res_system, m_res_dm, m_res_cfg, m_res_init,
                  m_res_text, m_res_draw, m_dr_bounds, m_dr_draw, m_bmp_create, m_bmp_crop, m_bmp_scale, m_bmp_recycle,
                  m_bmp_w, m_bmp_h, m_canvas, m_drawtext, m_tpaint, m_textsize, m_settf, m_measure, m_metrics,
@@ -154,7 +154,8 @@ static const struct { jmethodID *v; const char *c, *n, *s; int st, from, to; } m
     J(m_package, "android/content/Intent", "setPackage", "(Ljava/lang/String;)Landroid/content/Intent;", 0),
     J(m_flags, "android/content/Intent", "addFlags", "(I)Landroid/content/Intent;", 0),
     J(m_ipm_as, "android/content/pm/IPackageManager$Stub", "asInterface", "(Landroid/os/IBinder;)Landroid/content/pm/IPackageManager;", 1),
-    J(m_query, "android/content/pm/IPackageManager", "queryIntentActivities", "(Landroid/content/Intent;Ljava/lang/String;II)Landroid/content/pm/ParceledListSlice;", 0),
+    JV(m_query, "android/content/pm/IPackageManager", "queryIntentActivities", "(Landroid/content/Intent;Ljava/lang/String;II)Ljava/util/List;", 0, 0, 24),
+    JV(m_query1, "android/content/pm/IPackageManager", "queryIntentActivities", "(Landroid/content/Intent;Ljava/lang/String;II)Landroid/content/pm/ParceledListSlice;", 0, 24, 0),
     J(m_plist_get, "android/content/pm/ParceledListSlice", "getList", "()Ljava/util/List;", 0),
     J(m_tostring, "java/lang/Object", "toString", "()Ljava/lang/String;", 0),
     J(m_am_init, "android/content/res/AssetManager", "<init>", "()V", 0),
@@ -195,7 +196,8 @@ static const struct { jmethodID *v; const char *c, *n, *s; int st, from, to; } m
     J(m_below, "android/view/SurfaceControl", "screenshot", "(Landroid/graphics/Rect;IIIIZI)Landroid/graphics/Bitmap;", 1),
     J(m_rect, "android/graphics/Rect", "<init>", "()V", 0),
     J(m_sleep, "android/os/IPowerManager", "goToSleep", "(JII)V", 0),
-    J(m_wake, "android/os/IPowerManager", "wakeUp", "(JLjava/lang/String;Ljava/lang/String;)V", 0),
+    JV(m_wake, "android/os/IPowerManager", "wakeUp", "(J)V", 0, 0, 23),
+    JV(m_wake1, "android/os/IPowerManager", "wakeUp", "(JLjava/lang/String;Ljava/lang/String;)V", 0, 23, 0),
     J(m_bmp_copy, "android/graphics/Bitmap", "copy", "(Landroid/graphics/Bitmap$Config;Z)Landroid/graphics/Bitmap;", 0),
 };
 static const struct { jfieldID *v; const char *c, *n, *s; int st; } fields[] = {
@@ -412,8 +414,8 @@ static jobject launchers(JNIEnv *env, jobject pm, const char *pkg)
     jobject i = (*env)->NewObject(env, c_intent, m_intent, (*env)->NewStringUTF(env, "android.intent.action.MAIN"));
     (*env)->CallObjectMethod(env, i, m_cat, (*env)->NewStringUTF(env, "android.intent.category.LAUNCHER"));
     if (pkg) (*env)->CallObjectMethod(env, i, m_package, (*env)->NewStringUTF(env, pkg));
-    jobject sl = (*env)->CallObjectMethod(env, pm, m_query, i, NULL, 0, 0);
-    jobject l = sl ? (*env)->CallObjectMethod(env, sl, m_plist_get) : NULL;
+    jobject sl = m_query1 ? (*env)->CallObjectMethod(env, pm, m_query1, i, NULL, 0, 0) : NULL;
+    jobject l = m_query1 ? (sl ? (*env)->CallObjectMethod(env, sl, m_plist_get) : NULL) : (*env)->CallObjectMethod(env, pm, m_query, i, NULL, 0, 0);
     return failed(env, "queryIntentActivities") ? NULL : l;
 }
 
@@ -767,7 +769,7 @@ static int power(int on)                                        /* the screen of
     JNIEnv *env = ui_env;
     if (!power_ || (*env)->PushLocalFrame(env, 8)) return 0;
     jlong t = (*env)->CallStaticLongMethod(env, c_clock, m_uptime);
-    if (on) (*env)->CallVoidMethod(env, power_, m_wake, t, (*env)->NewStringUTF(env, "hassmic:touch"), (*env)->NewStringUTF(env, "hassmic"));
+    if (on) m_wake1 ? (*env)->CallVoidMethod(env, power_, m_wake1, t, (*env)->NewStringUTF(env, "hassmic:touch"), (*env)->NewStringUTF(env, "hassmic")) : (*env)->CallVoidMethod(env, power_, m_wake, t);
     else (*env)->CallVoidMethod(env, power_, m_sleep, t, 4 /* GO_TO_SLEEP_REASON_POWER_BUTTON */, 0);
     int ok = !failed(env, on ? "wakeUp" : "goToSleep");
     (*env)->PopLocalFrame(env, NULL);
@@ -1018,8 +1020,22 @@ static void *ui_main(void *arg)
     the_scene = s;
     scene_words_grab(s, t.fd >= 0 ? 0 : -1);
     { pthread_t dt; if (!pthread_create(&dt, NULL, decode_thread, NULL)) pthread_detach(dt); }
-    char loc[PROP_VALUE_MAX] = "";                              /* 12-hour clock where the locale has it */
-    __system_property_get("persist.sys.locale", loc);
+    char loc[PROP_VALUE_MAX], lang[PROP_VALUE_MAX], region[PROP_VALUE_MAX] = ""; /* 12-hour clock where the locale has it */
+    // check user-selected locale
+    if (__system_property_get("persist.sys.locale", loc) == 0) {
+        // check legacy split user-selected locale
+        if (__system_property_get("persist.sys.language", lang) == 0 || __system_property_get("persist.sys.country", region) == 0) {
+            // check device locale
+            if (__system_property_get("ro.product.locale", loc) == 0) {
+                // check legacy split device locale
+                __system_property_get("ro.product.locale.language", lang);
+                __system_property_get("ro.product.locale.region", region);
+                sprintf(loc, "%s-%s", lang, region);
+            }
+        } else {
+            sprintf(loc, "%s-%s", lang, region);
+        }
+    }
     if (!strncmp(loc, "en-US", 5) || !strncmp(loc, "en-CA", 5) || !strncmp(loc, "en-AU", 5)) scene_msg(s, "h12 1", mono_ms());
     printf("ready %d %d\n", W, h); fflush(stdout);
     say("screen: %dx%d between a grip of %d and a band of %d, rotation %d", W, h, GRIP, band, rot);
