@@ -26,6 +26,9 @@
  *            12 on 8149, checked on the first Echo Show).  With "Clock when idle" and the UI's face waiting
  *            (screen_saver) the screen is held on and the UI counts the timeout itself.  An app in front keeps its own
  *            wake locks.
+ *   settingsctl  scripts/device/settingsctl.dex (tools/mksettingsctl.py), run as app_process by this file where Android
+ *            is 5.x only: that Settings provider wants a calling package for every write and the `settings` command has
+ *            none to give, which left the timeout above unwritable (screen_timeout, below).
  */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE                     /* pipe2 on glibc */
@@ -581,11 +584,53 @@ static void screen_wake(void)
     run_quiet(wake); screen_activity();
 }
 
+/* Android 5.x's SettingsProvider notes a WRITE_SETTINGS app-op for every write it is asked for, and AppOpsService
+ * refuses a note whose calling package is null - which is all the `settings` command has to give, being a plain program
+ * rather than an app.  So as our user (device.conf DAEMON_USER: system) rook could not set its screen timeout at all:
+ * "null from uid 1000 not allowed to perform WRITE_SETTINGS", the Setting left as it was and the command exiting 0 all
+ * the same (rook, 2026-12-27; root and adb's shell get past the same command because they own every uid, while `content
+ * insert` on the same uri fails it too).  The newer Echos here have always written the timeout this way - the Shows, on
+ * 7.1 and 9 (docs/re-checkers.md) - so what is asked for is only the null filled in, and only where Android is 5.x:
+ * tools/mksettingsctl.py, naming "android", a package our uid holds on every Android of them. */
+static int settings_pkg(void)
+{
+    if (getenv("HASSMIC_SETTINGSCTL")) return 1;             /* where the dex is: the PC's test, a try on any model */
+#ifdef __ANDROID__
+    char v[PROP_VALUE_MAX] = "";
+    int sdk = __system_property_get("ro.build.version.sdk", v) > 0 ? atoi(v) : 0;
+    return sdk >= 1 && sdk <= 22;
+#else
+    return 0;                                               /* the PC has no properties: the plain command, as the test wants */
+#endif
+}
+
+/* one of the dex programs next to this binary, where install-system.sh and the bundles put them */
+static const char *dex_next(const char *name, char *buf, size_t n)
+{
+    ssize_t k = readlink("/proc/self/exe", buf, n - 32);
+    if (k <= 0) { snprintf(buf, n, "/data/local/hassmic/%s", name); return buf; }
+    buf[k] = 0;
+    char *s = strrchr(buf, '/');
+    strcpy(s ? s + 1 : buf, name);
+    return buf;
+}
+
 static void screen_timeout(int ms)
 {
     char v[16]; snprintf(v, sizeof v, "%d", ms);
-    char *argv[] = { "/system/bin/settings", "put", "system", "screen_off_timeout", v, NULL };
-    run_quiet(argv);
+    if (settings_pkg()) {
+        /* the same write through the framework's interface with the package named.  The dex reaches app_process the way
+         * every dex here does - in CLASSPATH - and its own path and value follow by position, so nothing of ours is
+         * ever re-read by the shell (app_process takes no -cp of its own on 5.x: it aborts over the argument) */
+        char cmd[PATH_MAX + 96], dex[PATH_MAX];
+        const char *e = getenv("HASSMIC_SETTINGSCTL"), *d = e ? e : dex_next("settingsctl.dex", dex, sizeof dex);
+        snprintf(cmd, sizeof cmd, "CLASSPATH=\"$1\" exec /system/bin/app_process / Settingsctl system screen_off_timeout \"$2\"");
+        char *argv[] = { "/system/bin/sh", "-c", cmd, "settingsctl", (char *)d, v, NULL };
+        run_quiet(argv);
+    } else {
+        char *argv[] = { "/system/bin/settings", "put", "system", "screen_off_timeout", v, NULL };
+        run_quiet(argv);
+    }
     fprintf(stderr, "band: the screen sleeps after %d s\n", ms / 1000);
 }
 

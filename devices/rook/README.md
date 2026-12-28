@@ -66,6 +66,15 @@ has only an empty `ban_ui_wakesound`, unless a custom WAV is uploaded on the set
 `pidof`, `timeout`, `awk`, so the build ships a toybox (`tools/toybox.sh`, `TOYBOX := 1` in `device.mk`) that `main.sh`
 puts on the PATH.
 
+So is its way of writing settings. As the user hassmic runs as (uid 1000, `DAEMON_USER`), `settings put system
+screen_off_timeout 300000` writes nothing: the command names the provider no calling package to note the write against, and
+AppOps answers `java.lang.SecurityException: null from uid 1000 not allowed to perform WRITE_SETTINGS` - on stderr as
+"Error while accessing settings provider", with the command exiting 0 (measured 2026-12-27). root and adb's shell get past
+it, which is why `ANDROID_SETTINGS` above works and the band's own timeout did not. The band therefore writes it through
+`scripts/device/settingsctl.dex` - the same command with the package named, `android`, which uid 1000 holds
+(`tools/mksettingsctl.py`, `SETTINGSCTL=1` here; `ring_band.c` asks for it only up to API 22, since the plain command has
+always worked on the newer Android Echos, the Shows on 7.1 and 9).
+
 The light band is an arc along the lower edge of the round glass (`board.round_px`), 40 rows by default, up to 120
 ("Light band" on the settings page). Keep it at 40 or less if you want an Android dialog's buttons reachable.
 

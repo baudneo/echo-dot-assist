@@ -1903,7 +1903,13 @@ No model `#ifdef`s in shared code: new differences become a board field, a `devi
   HA's light, one at a time by priority.  `scripts/device/ringbar.dex` (`tools/mkringbar.py` on `tools/dexasm.py`,
   next to the binary, `HASSMIC_RINGBAR`) runs as app_process: overscan for the band, a SurfaceFlinger layer over it,
   "ready <w> <rows>" on stdout, then frames (w x rows ARGB) on stdin.  Setting `light_band` (rows, 0 off).  Screen
-  power as stock's: `service call power` 9 (wakeUp) on a pattern, `screen_off_timeout` 5 min / 1 min muted or DND.
+  power as stock's: `service call power` 9 (wakeUp) on a pattern, `screen_off_timeout` 5 min / 1 min muted or DND — but
+  where Android is 5.x (`device.conf SETTINGSCTL=1`) that write goes through `scripts/device/settingsctl.dex`
+  (`tools/mksettingsctl.py`, `HASSMIC_SETTINGSCTL`) instead of the `settings` command: its provider notes a WRITE_SETTINGS
+  app-op for every write and AppOps refuses one whose calling package is null, which is what a plain program passes, so as
+  uid system the timeout could not be set at all ("null from uid 1000 not allowed to perform WRITE_SETTINGS", rook
+  2026-12-27); that dex is the same command with the package named - `android`, ours by uid - and the plain command has
+  always worked on the newer Echos (the Shows, 7.1 and 9), so `ring_band.c` asks for it up to API 22 only.
   PC: `HASSMIC_FAKE_BAND` (a program speaking ringbar's protocol), `tests/unit/ring_band_test.c` (designs too, a restart
   on the same state included); `tests/unit/band_map_test.py` holds web/ring.js's band drawing to ring_band.c's, pixel
   for pixel (node).  The band's height comes from `state/config` before `ring_start` (`settings_peek`).

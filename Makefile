@@ -518,7 +518,7 @@ host: $(HOST_TESTS) $(OUT)/hassmic-qemu
 UNIT := $(MBEDTLS_INC) src/hassmic/hash.c src/hassmic/ws.c src/hassmic/tls.c src/hassmic/net.c src/hassmic/logread.c src/hassmic/noise.c src/third_party/monocypher.c build/libmbedtls-host.a
 # One target per test, so make -j unit runs them side by side (tests/run.py does: most of them wait or compile).
 UNIT_TESTS := hash http ws noise ble_crypto micgain micend wakeauto afemeta wordtail wakealign wifimotion wifirssi ultrasound ambtemp jack spkgain tz apcountry geo statefile ledq micdenoise earsup dha_jwt a2dp_codecs cvsd msbc scoaudio \
-	sbc web_crypto web_tar web_soundpack web_matrix web_loudness ring_pack mww blueprint_dropin buttons buttons_privacy buttons_grab afe_parcel lux ring_band ringlive ringviz sounds wifictl ringbar volcurve band_map setup_wipe setup_fixed firmware kiosk backlight alexaoff trial \
+	sbc web_crypto web_tar web_soundpack web_matrix web_loudness ring_pack mww blueprint_dropin buttons buttons_privacy buttons_grab afe_parcel lux ring_band ringlive ringviz sounds wifictl ringbar settingsctl volcurve band_map setup_wipe setup_fixed firmware kiosk backlight alexaoff trial \
 	screen ui touch json pb uninstall_boot sysinstall_aligners resample mixsteer fork_release plugrun plugmsg hmplugin plugin_store plugin_broker plugin_index logread ha_names call dropin web_browse web_rows web_wall netio \
 	zb_crypto notice triage esphome_version
 unit: $(addprefix unit-,$(UNIT_TESTS))
@@ -858,7 +858,8 @@ unit-sounds:
 	if [ -d firmware/athena/rootfs/system/priv-app ]; then cc -O2 -Wall -Wextra -Isrc/hassmic tests/unit/sounds_test.c src/hassmic/sounds.c src/hassmic/statefile.c src/hassmic/volcurve.c devices/athena/board.c -o build/sounds_athena && HASSMIC_EARCON_ROOT=firmware/athena/rootfs build/sounds_athena; else echo "sounds: firmware/athena not unpacked, its apps' sounds skipped"; fi
 	if [ -d firmware/rook/rootfs/system/priv-app ]; then cc -O2 -Wall -Wextra -Isrc/hassmic tests/unit/sounds_test.c src/hassmic/sounds.c src/hassmic/statefile.c src/hassmic/volcurve.c devices/rook/board.c -o build/sounds_rook && HASSMIC_EARCON_ROOT=firmware/rook/rootfs build/sounds_rook; else echo "sounds: firmware/rook not unpacked, its apps' sounds skipped"; fi
 # the dex programs against each model's own firmware that runs them, where it is unpacked here (CI: the dex only):
-# wifictl.dex where Android's framework runs (device.conf ANDROID), ringbar.dex with the band (SCREEN_BAND)
+# wifictl.dex where Android's framework runs (device.conf ANDROID), ringbar.dex with the band (SCREEN_BAND),
+# settingsctl.dex where Android 5.x needs a Settings write to name its package (SETTINGSCTL)
 frameworks = $(foreach m,$(patsubst devices/%/device.conf,%,$(shell grep -l '^$(1)' devices/*/device.conf)),$(if $(wildcard firmware/$(m)/rootfs/system/framework),--framework=firmware/$(m)/rootfs))
 unit-wifictl:
 	.venv/bin/python tools/mkwifictl.py --check $(call frameworks,ANDROID=1)
@@ -866,6 +867,10 @@ unit-wifictl:
 unit-ringbar:
 	.venv/bin/python tools/mkringbar.py --check $(call frameworks,SCREEN_BAND=1)
 	.venv/bin/python tests/unit/ringbar_run.py
+# the Settings writer of Android 5.x (rook): what the framework is asked for, against a provider that says what it got
+unit-settingsctl:
+	.venv/bin/python tools/mksettingsctl.py --check $(call frameworks,SETTINGSCTL=1)
+	.venv/bin/python tests/unit/settingsctl_run.py
 # every model with the screen UI (device.mk SCREEN), against its own firmware where that is unpacked here (CI: the dex only)
 SCREEN_MODELS := $(patsubst devices/%/device.mk,%,$(shell grep -l '^SCREEN ' devices/*/device.mk))
 unit-screen:
