@@ -75,8 +75,8 @@ it, which is why `ANDROID_SETTINGS` above works and the band's own timeout did n
 (`tools/mksettingsctl.py`, `SETTINGSCTL=1` here; `ring_band.c` asks for it only up to API 22, since the plain command has
 always worked on the newer Android Echos, the Shows on 7.1 and 9).
 
-The light band is an arc along the lower edge of the round glass (`board.round_px`), 40 rows by default, up to 120
-("Light band" on the settings page). Keep it at 40 or less if you want an Android dialog's buttons reachable.
+The light band is an arc along the lower edge of the round glass (`board.round_px`), 10 rows by default, up to 120
+("Light band" on the settings page).
 
 With hassmic's own screen running on the Spot (`SCREEN` here, `src/ui/`), that same setting is how thick the light
 along the edge of the glass is rather than how many rows of strip it takes: `screen.c` hands `board.round_px` to the UI
@@ -106,10 +106,6 @@ protocols, and the Shows' protocol B path is as it was.
 
 Still open on the round screen:
 
-- what the ring looks like in daily use. It is above every window, so a thick one covers an app's own edge; it repaints
-  the panel's whole square each frame (clear, then the lit ring), which is some three times the pixels the strip cost;
-  and the patterns were written to read along a strip from the talker's side, where they now run clockwise from six
-  o'clock. All worth a look on the device before the default `light_band` of 40 rows is settled.
 - the words (what was said and the reply), toasts, sheets and the keyboard still lay out by the panel's box
   (`words.c`, `widgets.c`).
 - the music pages' tab rail down the left edge (`music.c`) stands in what a circle masks at that corner.

@@ -974,7 +974,6 @@ void ring_start(void (*run)(const char *op, const char *name), void (*reloaded)(
     (void)run; (void)reloaded;                      /* no ledctrl here, and no set root installs */
     pthread_mutex_lock(&lock);
     int go = !started; started = 1;
-    if (!rows_set && board.round_px) rows = 40;                  /* a chord of 10 rows of a circle is a sliver; 40 shows 66 degrees of the ring and leaves a dialog's buttons above it */
     pthread_mutex_unlock(&lock);
     if (!go) return;
     ring_reload();                                  /* the designs applied before */
