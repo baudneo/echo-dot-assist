@@ -34,6 +34,62 @@ void fmt_time(char *out, size_t n, long long ms)
     else snprintf(out, n, "%lld:%02lld", sec / 60, sec % 60);
 }
 
+/* ---------------------------------------------------------------- what a round panel leaves (rd) */
+
+/* The glass of a round panel is a circle in a square panel: outside it the mask hides everything, and along that edge a
+ * round model shows its light rather than a band.  Both leave the middle rows the whole width and cut the ones near an
+ * edge in, so what the platform sends (rd) is the radius content may use: this says what is left of a row or a box at
+ * that radius, rather than laying anything out.  A view that puts its content between these marks keeps to what a person
+ * can see and touch.  A rectangular panel has no rd, and gets its own edges back: the same numbers the layout used
+ * before there was any such thing. */
+static float chord(const struct scene *s, float dy)
+{
+    if (dy < 0) dy = -dy;
+    return dy >= s->rrad ? 0 : sqrtf((float)s->rrad * s->rrad - dy * dy);
+}
+
+void safe_span(const struct scene *s, float y0, float y1, float *x0, float *x1)
+{
+    *x0 = 0; *x1 = (float)s->w;
+    if (!s->rrad) return;                                       /* rectangular: the layer's own width, as it was */
+    float d0 = y0 - s->rcy, d1 = y1 - s->rcy;
+    float h = chord(s, fabsf(d0) > fabsf(d1) ? d0 : d1);          /* the row of the two the circle cuts in more */
+    *x0 = fmaxf(*x0, (float)s->rcx - h); *x1 = fminf(*x1, (float)s->rcx + h);
+    if (*x1 < *x0) *x1 = *x0;                                     /* wholly masked: one line at the centre */
+}
+
+/* How far from the panel's centre a box half `hw` wide may be and still lie on the glass: a view that keeps an element
+ * its own size (the clock along the top) goes by this instead of being narrowed to what one row allows.  Where the
+ * panel is rectangular it is half its height, so nothing moved by it ever leaves where it was. */
+float safe_depth(const struct scene *s, float hw)
+{
+    if (!s->rrad) return (float)s->h / 2;                         /* rectangular: as far from its middle as it is tall */
+    return chord(s, hw);
+}
+
+struct rect safe_box(const struct scene *s, struct rect r)
+{
+    if (!s->rrad || r.y1 <= r.y0 || r.x1 <= r.x0) return r;
+    float hw = (r.x1 - r.x0) / 2.0f;
+    if (hw >= s->rrad) {                                          /* wider than the glass anywhere it could go */
+        float c = ((float)r.x0 + r.x1) / 2;
+        r.x0 = c - s->rrad + 1; r.x1 = c + s->rrad - 1; hw = s->rrad - 1;
+    }
+    float lim = sqrtf((float)s->rrad * s->rrad - hw * hw);        /* how deep from the centre a box this wide fits */
+    float h = r.y1 - r.y0;
+    int d1 = r.y1 - s->rcy, d0 = r.y0 - s->rcy;                   /* which end hugs an edge of the panel the more */
+    if (d1 < 0) d1 = -d1;
+    if (d0 < 0) d0 = -d0;
+    if (d1 >= d0) {                                               /* it hugs the bottom: lift it until it clears */
+        if (r.y1 > s->rcy + lim) { r.y1 = s->rcy + lim; r.y0 = fmaxf(0.0f, r.y1 - h); }
+    } else if (r.y0 < s->rcy - lim)                               /* ... or the top: let it down */
+        { r.y0 = s->rcy - lim; r.y1 = fminf((float)s->h, r.y0 + h); }
+    float x0, x1;
+    safe_span(s, r.y0, r.y1, &x0, &x1);                           /* and what is left of it at its deepest row */
+    r.x0 = (int)ceilf(fmaxf((float)r.x0, x0)); r.x1 = (int)floorf(fminf((float)r.x1, x1));
+    return r;
+}
+
 /* ---------------------------------------------------------------- the display list */
 
 struct item *emit(struct scene *s, int id, int kind)
@@ -1008,6 +1064,12 @@ void scene_msg(struct scene *s, const char *line, long long now)
                                                                    setup screen is the face's) */
     else if (eq(cmd, "mpage")) { int v = atoi(a); s->mpage = v == MP_FACE || v == MP_HOME ? v : MP_OFF; }
     else if (eq(cmd, "h12")) s->h12 = atoi(a);
+    else if (eq(cmd, "rd")) {                   /* the platform's round panel: its centre and the radius content may
+                                                   use, in this layer's coordinates; anything else: rectangular again */
+        int cx = 0, cy = 0, r = 0;
+        if (sscanf(a, "%d %d %d", &cx, &cy, &r) == 3 && r > 0) { s->rcx = cx; s->rcy = cy; s->rrad = r; }
+        else s->rcx = s->rcy = s->rrad = 0;
+    }
     else if (eq(cmd, "ck")) {                                   /* the screen saver: on, the timeout (min, 0 never) */
         int on = 0, min = 5; sscanf(a, "%d %d", &on, &min);
         s->clock_big = on == 1; s->saver_min = min < 0 ? 0 : min; scene_active(s, "the settings");

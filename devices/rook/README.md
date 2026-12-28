@@ -78,6 +78,33 @@ always worked on the newer Android Echos, the Shows on 7.1 and 9).
 The light band is an arc along the lower edge of the round glass (`board.round_px`), 40 rows by default, up to 120
 ("Light band" on the settings page). Keep it at 40 or less if you want an Android dialog's buttons reachable.
 
+With hassmic's own screen running on the Spot (`SCREEN` here, `src/ui/`), that same setting is how thick the light
+along the edge of the glass is rather than how many rows of strip it takes: `screen.c` hands `board.round_px` to the UI
+as `HMUI_ROUND`, and `android.c` then lays the row of colours the core sends each frame round the edge of that glass -
+`gfx_ring()` in `src/ui/gfx.c`, index 0 at six o'clock and the rest clockwise, every pixel as bright as it is lit and
+no brighter, so a part of the ring that is dark lets what is under it show through. It draws that on a square
+translucent layer above every window (`RING_LAYER`: the light crosses the grip's rows at the top of the glass), and
+says once at start, as `rd <cx> <cy> <r>` (`src/ui/scene.h`), the circle inside the ring where content may go - which it
+logs (`screen: round glass of ...`). The face's clock, its captions and its music bar and the drawer's rows lay
+themselves out inside that circle; a rectangular Show is given no `rd` at all and keeps its strip of rows along the
+bottom. `make unit-ui` checks the ring's pixels and both layouts.
+
+The band's rows are still asked for as overscan on a round panel even though our own content no longer needs them: they
+keep another app's buttons above the part of the glass nearest the mask, and swiping along them is how Back works. What
+they cost is `light_band` rows of the UI layer's height.
+
+Still open on the round screen:
+
+- what the ring looks like in daily use. It is above every window, so a thick one covers an app's own edge; it repaints
+  the panel's whole square each frame (clear, then the lit ring), which is some three times the pixels the strip cost;
+  and the patterns were written to read along a strip from the talker's side, where they now run clockwise from six
+  o'clock. All worth a look on the device before the default `light_band` of 40 rows is settled.
+- the words (what was said and the reply), toasts, sheets and the keyboard still lay out by the panel's box
+  (`words.c`, `widgets.c`).
+- the music pages' tab rail down the left edge (`music.c`) stands in what a circle masks at that corner.
+- `tools/uishot.c` draws rectangular panels only, so no PC picture shows a round one (it would take an `rd` of its own
+  and a mask to draw).
+
 **Known limits**: Amazon's newer Alexa wake word model (the one with a `DETECTION_AUXILIARY` spotter) does not load
 here, the page's copy refuses it ("does not load here"): this firmware's `libpryon` predates it. Its own stock "Alexa" and
 the Echo model work, as do sound detection and whisper copied from other Echos.

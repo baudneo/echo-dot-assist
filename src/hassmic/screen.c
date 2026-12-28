@@ -466,16 +466,19 @@ static void marker(pid_t pid)
  * must not hold their ends), every other descriptor closed in the child, execve */
 static pid_t ui_start(int band, int *in, int *out)
 {
-    int pin[2], pout[2]; char dex[PATH_MAX], lib[PATH_MAX], cp[PATH_MAX + 16], bs[24];
+    int pin[2], pout[2]; char dex[PATH_MAX], lib[PATH_MAX], cp[PATH_MAX + 16], bs[24], rr[24], lp[PATH_MAX + 20];
     const char *fake = getenv("HASSMIC_SCREEN");
     next_to_me("screen.dex", dex, sizeof dex); next_to_me("libhmui.so", lib, sizeof lib);
     static int told;
     if (!fake && (access(dex, R_OK) || access(lib, R_OK))) { if (!told++) fprintf(stderr, "screen: %s or %s missing, no screen UI\n", dex, lib); return -1; }
     snprintf(cp, sizeof cp, "CLASSPATH=%s", dex); snprintf(bs, sizeof bs, "HMUI_BAND=%d", band);
+    /* the round glass's diameter (board.round_px, 0 rectangular): a round panel masks its corners and lights its edge,
+     * so its content keeps to the circle (android.c, which says it to the scene as rd: scene.h) */
+    snprintf(rr, sizeof rr, "HMUI_ROUND=%d", board.round_px);
     /* libhmui.so's folder on the library path: Android 7's class loader namespace (libnativeloader) lets System.load
      * open only /data, /mnt/expand and java.library.path, which app_process takes from LD_LIBRARY_PATH.  Installed in
      * /system/hassmic, without it: "dlopen failed: library ... is not accessible for the namespace" (cronos, 2026-11-04) */
-    char lp[PATH_MAX + 20]; snprintf(lp, sizeof lp, "LD_LIBRARY_PATH=%s", lib);
+    snprintf(lp, sizeof lp, "LD_LIBRARY_PATH=%s", lib);
     char *slash = strrchr(lp, '/'); if (slash && slash > lp + 16) *slash = '\0';
     /* ...and the child's real group made its effective one first, as main.c's child_ids: runas -r leaves hassmic real
      * group 3990 and effective system, the kernel makes an exec with the two apart AT_SECURE (cap_bprm_secureexec), and
@@ -484,10 +487,11 @@ static pid_t ui_start(int band, int *in, int *out)
     gid_t eg = getegid();
     extern char **environ;
     size_t ne = 0; while (environ[ne]) ne++;
-    char **envp = malloc((ne + 4) * sizeof *envp);
+    char **envp = malloc((ne + 5) * sizeof *envp);
     if (!envp) return -1;
-    size_t m = 0; envp[m++] = cp; envp[m++] = bs; envp[m++] = lp;
+    size_t m = 0; envp[m++] = cp; envp[m++] = bs; envp[m++] = rr; envp[m++] = lp;
     for (size_t i = 0; i < ne; i++) if (strncmp(environ[i], "CLASSPATH=", 10) && strncmp(environ[i], "HMUI_BAND=", 10) &&
+                                        strncmp(environ[i], "HMUI_ROUND=", 11) &&
                                         strncmp(environ[i], "LD_LIBRARY_PATH=", 16)) envp[m++] = environ[i];
     envp[m] = NULL;
     long maxfd = sysconf(_SC_OPEN_MAX);

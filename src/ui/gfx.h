@@ -37,4 +37,7 @@ void gfx_rrect_stroke(struct gfx *g, float x0, float y0, float x1, float y1, flo
 /* a ring's arc of radius r (to the middle of the stroke), t thick, from angle a0 to a1 (radians, 0 = right, clockwise
  * on the screen), with round ends; a1 - a0 >= 2 pi is the whole ring */
 void gfx_arc(struct gfx *g, float cx, float cy, float r, float t, float a0, float a1, uint32_t rgb, int alpha);
+/* a whole ring of colours (row[0] at six o'clock, the rest clockwise) round the same circle, premultiplied with its own
+   alpha over a layer cleared first - for a TRANSLUCENT layer, where what is not lit has to show through (gfx.c) */
+void gfx_ring(struct gfx *g, float cx, float cy, float r, float t, const uint32_t *row, int n);
 #endif
