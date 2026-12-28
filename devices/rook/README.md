@@ -93,6 +93,17 @@ The band's rows are still asked for as overscan on a round panel even though our
 keep another app's buttons above the part of the glass nearest the mask, and swiping along them is how Back works. What
 they cost is `light_band` rows of the UI layer's height.
 
+The panel speaks multitouch protocol A where every Show's speaks B (measured 2026-12-28 with `getevent -lt
+/dev/input/event5`): `mtk-tpd` has no `ABS_MT_SLOT`, reports one contact, and repeats in every report the tracking id it
+gave the first finger — `-1` never comes, which is not even in its declared range (0..10).  Whether a finger is down at
+all is what `BTN_TOUCH` says, and its lift arrives alone in a report.  Read as protocol B the first lift is unseen and
+that gesture never ends, so every touch after it arrives as a move of that one: nothing anywhere can be tapped, and with
+the top edge latched as the drawer's, the panel follows the finger wherever it goes (a `DOWN` only ever comes with the
+first touch after the UI starts).  `touch.c` takes such a panel by its `BTN_TOUCH` (`proto_a`, which its open decides
+from the absbit, `EVIOCGBIT(EV_ABS)` — not from `EVIOCGABS(ABS_MT_SLOT)`, which on this kernel answers an axis the driver
+has not with zeroes instead of an error, so by that the panel looks like protocol B); `make unit-touch` covers both
+protocols, and the Shows' protocol B path is as it was.
+
 Still open on the round screen:
 
 - what the ring looks like in daily use. It is above every window, so a thick one covers an app's own edge; it repaints

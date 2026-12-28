@@ -1857,7 +1857,8 @@ No model `#ifdef`s in shared code: new differences become a board field, a `devi
   9's compact dex in vdex, hidden API bits off; images
   decoded on a thread of their own); layer shown only while hassmic's home activity is in front (getTasks polled);
   touches from evdev beside Android (`touch.c`: the panel's node, lowest event number, system_server's uinput
-  `amazon_touch` last; protocol B, the first finger followed; `tests/unit/touch_test.c`).  The band runs in the same process (`ring_band.c` -> `screen_band`, one row a
+  `amazon_touch` last; protocol B, the first finger followed, or protocol A on a panel with no slots (the Spot), where
+  BTN_TOUCH is the finger; `tests/unit/touch_test.c`).  The band runs in the same process (`ring_band.c` -> `screen_band`, one row a
   frame; ringbar.dex only without the UI and in tests).  `screen.c` keeps state by generation and one writer thread
   sends what changed (callers hold `core_lock`: never block on the pipe), plus mass.c's lines from a FIFO (8 MB, a
   new UI drops it and `mass_replay` tells the state again); hassmic's pid in a file's name while a UI is meant to run
