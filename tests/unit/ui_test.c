@@ -16,9 +16,9 @@
  *     album, the action sheet, the keyboard's search, the speakers' group and volumes (a swipe across a slider is not
  *     the slider's, a tap on it is), the queue asked again in place, the setup card without the API
  *   - the messages to hassmic: play/pause/next/seek/volume, mplay, mq, mg, mv, Drop In, timer stop, vol, dnd
- *   - a round panel (the platform's rd): the face's captions and clock, its music bar and the drawer's rows land on the
- *     glass rather than under its mask or the ring drawn at its edge; no rd is sent on a rectangular Show, where every
- *     one of these is exactly where it was
+ *   - a round panel (the platform's rd): the face's captions and clock, its music bar, the drawer's rows, the music
+ *     pages' rail and keyboard and the words' own layer land on the glass rather than under its mask or the ring drawn at
+ *     its edge; no rd is sent on a rectangular Show, where every one of these is exactly where it was
  * and how long frames take (on the PC: the Echo Show's A53 is roughly 10x slower).
  *   ui_test [dir]     also writes the frames named as PPM into dir
  */
@@ -110,16 +110,18 @@ static int front_last(void) { int f = -1; for (int i = 0; i < nsent; i++) if (!s
 static double secs(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec / 1e9; }
 static int frames, drawn_px; static double t_inc, t_full, worst;
 
-static void ppm(const char *name, const uint32_t *px)
+static void ppm_wh(const char *name, const uint32_t *px, int w, int h)  /* a layer of another size (the Spot's square) */
 {
     if (!shots) return;
     char path[512]; snprintf(path, sizeof path, "%s/ui_%s.ppm", shots, name);
     FILE *f = fopen(path, "wb");
     if (!f) return;
-    fprintf(f, "P6\n%d %d\n255\n", W, H);
-    for (int i = 0; i < W * H; i++) { unsigned char c[3] = { px[i] & 255, px[i] >> 8 & 255, px[i] >> 16 & 255 }; fwrite(c, 1, 3, f); }
+    fprintf(f, "P6\n%d %d\n255\n", w, h);
+    for (int i = 0; i < w * h; i++) { unsigned char c[3] = { px[i] & 255, px[i] >> 8 & 255, px[i] >> 16 & 255 }; fwrite(c, 1, 3, f); }
     fclose(f);
 }
+
+static void ppm(const char *name, const uint32_t *px) { ppm_wh(name, px, W, H); }
 
 /* the images asked for, given as the colour of their key: at the size asked (as the device's decoder gives them, drawn
  * without scaling), or every other one at 64 px (scaled) */
@@ -317,6 +319,35 @@ static void rpull(void)                         /* the drawer, pulled open from 
     scene_touch(S, TOUCH_DOWN, RCX, 2, now);
     for (int i = 1; i <= 12; i++) { now += 16; scene_touch(S, TOUCH_MOVE, RCX, 2 + 300 * i / 12, now); scene_prepare(S, now, &next); }
     scene_touch(S, TOUCH_UP, RCX, 300, now); rpre(700);
+}
+
+/* The words' layer (words.c) is drawn outside the display list, so its pixels are what says whether it lies on a round
+ * panel's glass: nothing but its own shade may stand past the circle - that part of the layer the mask hides anyway -
+ * and enough of it has to be drawn for the check to mean anything. */
+#define SHADEPX 0xBF000000u                                   /* words.c's shade over the whole layer, premultiplied */
+static void wontheglass(const char *what, const uint32_t *px, int w, int h, long *lit_px)
+{
+    long off = 0, lit = 0; int fx = w, lx = -1;
+    for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+        uint32_t p = px[y * w + x];
+        if (p == SHADEPX) continue;                           /* of the bare shade nothing shows under the mask */
+        lit++;
+        if (x < fx) fx = x;
+        if (x > lx) lx = x;
+        if (hypot((double)x - g_cx, (double)y - g_cy) > g_r) off++;
+    }
+    if (off) {
+        fprintf(stderr, "round panel: %s is off the glass: %ld of its %ld px stand past r %.0f about %.0f,%.0f\n",
+                what, off, lit, g_r, g_cx, g_cy);
+        exit(1);
+    }
+    if (lit < 2000) { fprintf(stderr, "round panel: %s drew only %ld px\n", what, lit); exit(1); }
+    *lit_px = lit;
+    if (fx >= 0 && fabs((fx + lx) / 2.0 - g_cx) > 0.1 * g_r) {   /* it grows from the middle of the glass outwards */
+        fprintf(stderr, "round panel: %s is not about the middle of the glass: it spans %d..%d, whose middle is %.0f\n",
+                what, fx, lx, (fx + lx) / 2.0);
+        exit(1);
+    }
 }
 
 /* gfx_ring - the light a round panel shows along the edge of its glass: a row of colours laid round the circle, clockwise
@@ -1526,8 +1557,10 @@ int main(int argc, char **argv)
      * these pages lay their rail in two columns about its centre and their keyboard row by row: every tile, word, button
      * and key is looked at where it lands, drawn and touchable alike.  What a list carries past the circle is allowed --
      * those rows scroll into it. */
+#define SPOT_W 480
+#define SPOT_H 454                                  /* the layer between a grip of 16 and a band of 10 rows */
     scene_free(S);
-    S = scene_new(480, 454, 10, &plat, NULL, now);
+    S = scene_new(SPOT_W, SPOT_H, 10, &plat, NULL, now);
     scene_top(S, UI_HOME_PKG, now);
     g_cx = 240; g_cy = 224; g_r = 230;
     /* the pages' own ids, as music.c takes them out of its range (its I_RAIL, I_HEAD and I_KB: a rail tile's are its base
@@ -1563,6 +1596,55 @@ int main(int argc, char **argv)
     rhits("a key of the keyboard", A_M_KEY, -1);                   /* every one of them, rows fanning in as they go down */
     { int x, y; hit_mid(A_M_KEY, 'q', &x, &y); rtap(x, y); rpre(200); }   /* and one still where it is drawn: typed */
     assert(strstr(S->m.query, "q"));
+
+    /* The words and the timers on that glass (words.c).  Their layer is its own, drawn outside the display list, so its
+       pixels are what says where they land: nothing but the layer's shade may stand past the circle however much there is
+       to say - the block grows from the middle of the glass outwards, every line as wide as the chord its own rows leave
+       - with all of a short reply still there to be read and a ringing one's Stop under a finger.  A Show lays this out by
+       the panel's box, which is what the pass above checks pixel for pixel. */
+    {
+        static uint32_t wb[SPOT_W * SPOT_H];
+        struct gfx wg = { wb, SPOT_W, SPOT_H, SPOT_W, { 0, 0, SPOT_W, SPOT_H } };
+        float a = 0; int k, nx = 0; long lit = 0;
+        #define WROUND(ms) do { long long e_ = now + (ms); while (now < e_) { now += 33; k = scene_words(S, now, &a, &nx); \
+                             if (k == 2) scene_words_draw(S, &wg); } } while (0)
+        #define CACHED_R(str) ({ int f_ = 0; for (int i_ = 0; i_ < NTEXT; i_++) if (S->text[i_].used && strstr(S->text[i_].key, str)) f_ = 1; f_; })
+        msg("wo 1 1 8"); msg("timers "); msg("tl 0"); msg("wh "); msg("wr "); msg("ws -1"); WROUND(700);
+        assert(k == 0);                                             /* nothing told: the layer is down */
+        msg("wh Wie wird das Wetter morgen?"); msg("wr Morgen wird es sonnig bei bis zu 18 Grad."); msg("ws -1");
+        k = scene_words(S, now, &a, &nx); assert(k == 2); scene_words_draw(S, &wg);
+        wontheglass("the words", wb, SPOT_W, SPOT_H, &lit);
+        assert(CACHED_R("Morgen") && CACHED_R("Grad."));            /* all of the reply, not what fits a panel's box */
+        if (shots) ppm_wh("words_round", wb, SPOT_W, SPOT_H);
+        WROUND(400);
+        /* the same with far more to say than fits, and broken UTF-8 in it: smaller text and more lines of it, none of
+           them standing under the mask (and nothing written past a buffer, which ASan would say) */
+        { char longer[1001] = ""; while (strlen(longer) < 900) strcat(longer, "Heute stehen drei Termine im Kalender ");
+          strcat(longer, "\xff\xfe kaputt \xe2\x82"); char l[1100]; snprintf(l, sizeof l, "wr %s", longer); msg(l); }
+        WROUND(200); scene_words_draw(S, &wg);
+        wontheglass("a reply over a screen", wb, SPOT_W, SPOT_H, &lit);
+        if (shots) ppm_wh("words_long_round", wb, SPOT_W, SPOT_H);
+        { char word[600]; memset(word, 'W', sizeof word - 1); word[sizeof word - 1] = 0; char l[700]; snprintf(l, sizeof l, "wr %s", word); msg(l); }
+        WROUND(200); scene_words_draw(S, &wg);
+        wontheglass("one word over a line", wb, SPOT_W, SPOT_H, &lit);
+        /* the running timers: three of them, one named at length, so what stands near the top and the bottom of the
+           glass keeps to what its own rows leave rather than the panel's width */
+        msg("wh "); msg("wr "); msg("tl 3\t7200000 7200 0 A very long timer name indeed here\t30000 600 0 Tea\t65000 300 1 Pizza");
+        k = scene_words(S, now, &a, &nx); assert(k == 2); scene_words_draw(S, &wg);
+        wontheglass("three timers", wb, SPOT_W, SPOT_H, &lit);
+        if (shots) ppm_wh("timers_round", wb, SPOT_W, SPOT_H);
+        /* a ringing one: its Stop drawn on the glass and tapped where it is drawn */
+        msg("tl 0"); msg("timers Tea, 10 min");
+        k = scene_words(S, now, &a, &nx); assert(k == 2); scene_words_draw(S, &wg);
+        wontheglass("a ringing timer", wb, SPOT_W, SPOT_H, &lit);
+        if (shots) ppm_wh("ringing_round", wb, SPOT_W, SPOT_H);
+        WROUND(400);                                                /* faded in: before that a tap is the page's */
+        { struct rect r = S->wd.stop; assert(!rect_empty(r)); nsent = 0;
+          rtap((r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2); assert(sent_has("timer stop")); }
+        msg("timers "); WROUND(700); assert(k == 0);
+        #undef WROUND
+        #undef CACHED_R
+    }
 
     printf("frames %d, dirty %.0f px a frame on average; drawing dirty-only %.3f ms a frame (worst %.3f), whole %.3f ms\n",
            frames, (double)drawn_px / frames, t_inc / frames * 1000, worst * 1000, t_full / frames * 1000);

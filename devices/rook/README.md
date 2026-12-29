@@ -88,10 +88,16 @@ says once at start, as `rd <cx> <cy> <r>` (`src/ui/scene.h`), the circle inside 
 logs (`screen: round glass of ...`). The face's clock, its captions and its music bar, the drawer's rows and the
 satellite's own pages lay themselves out inside that circle: the music rail as two columns about its middle rather than
 one down a masked edge, every row of the search keyboard within the chord its own rows leave, and a page's header below
-where the circle begins to cover what stands past the rail; a rectangular Show is given no `rd` at all and keeps its strip
-of rows along the bottom. `make unit-ui` checks the ring's pixels and both layouts, on the Spot's own numbers (`rd 240
-224 230` under a 10-row band, so 480 x 454) - measured 2026-12-28 with the rail stood as it was, its tiles reached radius
-318 where 230 is allowed, which is why none of the five could be read or touched.
+where the circle begins to cover what stands past the rail. So do the words over every window, what was said and the
+reply and the timers: there they grow from the middle of the glass outwards, centred - a round glass has no straight edge
+to stand text against - every line as wide as the chord its own rows leave and no wider, and the bar along the reply's
+left edge become the same mark along its top. A rectangular Show is given no `rd` at all and keeps its strip of rows along
+the bottom, every one of these exactly where it was. `make unit-ui` checks the ring's pixels and all of these layouts, on
+the Spot's own numbers (`rd 240 224 230` under a 10-row band, so 480 x 454) - measured 2026-12-28 with the rail stood as
+it was, its tiles reached radius 318 where 230 is allowed, which is why none of the five could be read or touched, and
+2026-12-29 on the Spot itself with the words laid out by the panel's box: an ordinary question and reply had 131 px of
+text standing past the safe circle and a long reply 1091, its line ends under the mask, where every case drawn now keeps
+to it (the same pictures, old library and new, photographed off the screen).
 
 The band's rows are still asked for as overscan on a round panel even though our own content no longer needs them: they
 keep another app's buttons above the part of the glass nearest the mask, and swiping along them is how Back works. What
@@ -110,8 +116,7 @@ protocols, and the Shows' protocol B path is as it was.
 
 Still open on the round screen:
 
-- the words (what was said and the reply), toasts and sheets still lay out by the panel's box
-  (`words.c`, `widgets.c`).
+- toasts and the action sheet still lay out by the panel's box (`widgets.c`).
 - what a list carries past the circle - a row's far end, an album grid's outer column - shows only as it scrolls into it.
   That is allowed on purpose: a person reaches it by scrolling, and nothing that stays put does.
 - `tools/uishot.c` draws rectangular panels only, so no PC picture shows a round one (it would take an `rd` of its own
