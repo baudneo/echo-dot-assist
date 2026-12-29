@@ -237,8 +237,11 @@ static int image_at(const struct ui_image *im, int *x, int *y)
  * same views are driven on a square one as an Echo Spot has, and the elements that go by safe_span / safe_box /
  * safe_depth are looked at where they land. */
 #define RW 470                                  /* a square layer, of this harness's own height so its buffers serve */
-#define RCX (RW / 2)                            /* the glass inscribed in it; rd gives the content what is inside the */
-#define RSAFE (RCX - 24)                        /* ring a round model lights there */
+static double g_cx = RW / 2.0, g_cy = RW / 2.0; /* the glass of the round scene in hand: the Spot's sits elsewhere */
+static double g_r = RW / 2.0 - 24;              /* (a scene_new of its own moves it, as a real panel's rd does) */
+#define RCX g_cx                                /* the glass inscribed in it; rd gives the content what is inside the */
+#define RCY g_cy                                /* ring a round model lights there */
+#define RSAFE g_r
 
 static void rpre(int ms)                        /* time on, the display list built (no dirty-rectangle check here) */
 {
@@ -262,11 +265,11 @@ static int rcorners(const char *what, int id)  /* of this id in the frame last b
         if (it->id != id) continue;
         n++;
         for (int c = 0; c < 4; c++) {
-            float x = (c & 1 ? it->box.x1 : it->box.x0) - RCX, y = (c & 2 ? it->box.y1 : it->box.y0) - RCX;
+            float x = (c & 1 ? it->box.x1 : it->box.x0) - RCX, y = (c & 2 ? it->box.y1 : it->box.y0) - RCY;
             if (hypotf(x, y) > RSAFE + 1.5f) {
                 fprintf(stderr, "round panel: %s (id %d) at %d,%d-%d,%d falls off the glass: its corner %d,%d is %.0f"
-                        " from the centre, %d allowed\n", what, id, it->box.x0, it->box.y0, it->box.x1, it->box.y1,
-                        (int)(x + RCX), (int)(y + RCX), hypotf(x, y), RSAFE);
+                        " from the centre, %.0f allowed\n", what, id, it->box.x0, it->box.y0, it->box.x1, it->box.y1,
+                        (int)(x + RCX), (int)(y + RCY), hypotf(x, y), RSAFE);
                 exit(1);
             }
         }
@@ -278,6 +281,34 @@ static int rcorners_to(const char *what, int from, int to)
     int n = 0;
     for (int id = from; id <= to; id++) n += rcorners(what, id);
     return n;
+}
+
+/* And the places a touch does something (arg < 0: every one of this act): what is drawn on the glass but cannot be
+ * touched there is only half laid out -- these are where a finger lands. */
+static int rhits(const char *what, int act, int arg)
+{
+    int n = 0;
+    for (int i = 0; i < S->nhits; i++) {
+        if (S->hits[i].act != act || (arg >= 0 && S->hits[i].arg != arg)) continue;
+        const struct rect *r = &S->hits[i].r; n++;
+        int xs[2] = { r->x0, r->x1 - 1 }, ys[2] = { r->y0, r->y1 - 1 };
+        for (int a = 0; a < 2; a++) for (int b = 0; b < 2; b++)
+            if (hypot((double)xs[a] - RCX, (double)ys[b] - RCY) > RSAFE + 1.5) {
+                fprintf(stderr, "round panel: %s (act %d arg %d) at %d,%d-%d,%d is off the glass: its corner %d,%d is"
+                        " %.0f from the centre, %.0f allowed\n", what, act, S->hits[i].arg, r->x0, r->y0, r->x1, r->y1,
+                        xs[a], ys[b], hypot((double)xs[a] - RCX, (double)ys[b] - RCY), RSAFE);
+                exit(1);
+            }
+    }
+    if (!n) { fprintf(stderr, "round panel: %s was not laid out at all\n", what); exit(1); }
+    return n;
+}
+
+static void rtap(int x, int y)                   /* a touch on one of these scenes: the time on, the list built anew (the
+                                                    dirty-rectangle check above compares whole buffers, so it belongs to
+                                                    the Show's layers only -- as rpull above knows) */
+{
+    scene_touch(S, TOUCH_DOWN, x, y, now); now += 60; scene_touch(S, TOUCH_UP, x, y, now); rpre(60);
 }
 
 static void rpull(void)                         /* the drawer, pulled open from the top edge */
@@ -1488,6 +1519,50 @@ int main(int argc, char **argv)
     assert(rcorners_to("the drawer's card", ID_DRAWER + 60, ID_DRAWER + 67) >= 1);
     assert(rcorners_to("the drawer's volume", ID_DRAWER + 70, ID_DRAWER + 75) >= 2);
     assert(rcorners("the drawer's handle", ID_DRAWER + 90));
+
+    /* The Spot's own numbers on the pages this satellite is for: its glass is 480 px across a square panel, a 10-row band
+     * of it lights along the edge and the drawer's grip takes 16 rows above the layer (devices/rook/board.c), so rd sits
+     * off-centre and content has 230 to work with.  Neither the eye nor the finger reaches past that circle, which is why
+     * these pages lay their rail in two columns about its centre and their keyboard row by row: every tile, word, button
+     * and key is looked at where it lands, drawn and touchable alike.  What a list carries past the circle is allowed --
+     * those rows scroll into it. */
+    scene_free(S);
+    S = scene_new(480, 454, 10, &plat, NULL, now);
+    scene_top(S, UI_HOME_PKG, now);
+    g_cx = 240; g_cy = 224; g_r = 230;
+    /* the pages' own ids, as music.c takes them out of its range (its I_RAIL, I_HEAD and I_KB: a rail tile's are its base
+     * plus ten to each tab, a header's run to the next block below) */
+    const int m_rail = ID_MUSIC, m_head = ID_MUSIC + 100, m_head_end = ID_MUSIC + 299, m_kb = ID_MUSIC + 5800;
+    msg("name Echo Spot"); msg("home @music"); msg("rd 240 224 230"); rpre(800);
+    assert(S->view == V_MUSIC && S->rrad == 230);
+    msg("ma up Music Assistant"); rpre(600);
+    assert(S->m.tab == 0);                                        /* Playing, as it opens */
+    /* the rail: two columns of tiles about the middle of the glass, where a Show stands them down its left edge */
+    assert(rcorners_to("the music rail", m_rail + 2, m_rail + 69) >= 6);
+    rhits("the way back to the face", A_M_HOME, 0);
+    for (int t = 0; t < 5; t++) rhits("a tab of the music rail", A_M_TAB, t);   /* (and where else a tab is reached: now
+                                                                                   playing's "where it plays" line stands
+                                                                                   on the glass too) */
+    /* one page after another, on the tabs' own places: what each puts at its ends is where the mask would take it */
+    { int x, y; hit_mid(A_M_TAB, 1, &x, &y); rtap(x, y); rpre(400); }   /* Queue */
+    assert(S->m.tab == 1);
+    rhits("clearing the queue", A_M_QCLEAR, 0);
+    rhits("shuffling the queue", A_M_SHUFFLE, -1);
+    assert(rcorners_to("the queue header buttons", m_head, m_head_end) >= 3);
+    { int x, y; hit_mid(A_M_TAB, 2, &x, &y); rtap(x, y); rpre(600); }   /* Library: its categories along the top */
+    assert(S->m.tab == 2 && S->m.depth == 1);
+    rhits("the library's categories", A_M_CAT, -1);          /* those the band shows just now: they scroll along it, as
+                                                                every list here does, so only what is asked for stands
+                                                                on the glass -- but never a part of a touchable chip */
+    { int x, y; hit_mid(A_M_TAB, 3, &x, &y); rtap(x, y); rpre(400); }   /* Search */
+    assert(S->m.tab == 3);
+    rhits("the search field", A_M_FIELD, 0);
+    { int x, y; hit_mid(A_M_FIELD, 0, &x, &y); rtap(x, y); rpre(400); } /* the keyboard up */
+    assert(S->m.kb);
+    assert(rcorners_to("the search keyboard", m_kb + 1, m_kb + 239) >= 40);
+    rhits("a key of the keyboard", A_M_KEY, -1);                   /* every one of them, rows fanning in as they go down */
+    { int x, y; hit_mid(A_M_KEY, 'q', &x, &y); rtap(x, y); rpre(200); }   /* and one still where it is drawn: typed */
+    assert(strstr(S->m.query, "q"));
 
     printf("frames %d, dirty %.0f px a frame on average; drawing dirty-only %.3f ms a frame (worst %.3f), whole %.3f ms\n",
            frames, (double)drawn_px / frames, t_inc / frames * 1000, worst * 1000, t_full / frames * 1000);

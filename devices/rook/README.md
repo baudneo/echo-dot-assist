@@ -85,9 +85,13 @@ as `HMUI_ROUND`, and `android.c` then lays the row of colours the core sends eac
 no brighter, so a part of the ring that is dark lets what is under it show through. It draws that on a square
 translucent layer above every window (`RING_LAYER`: the light crosses the grip's rows at the top of the glass), and
 says once at start, as `rd <cx> <cy> <r>` (`src/ui/scene.h`), the circle inside the ring where content may go - which it
-logs (`screen: round glass of ...`). The face's clock, its captions and its music bar and the drawer's rows lay
-themselves out inside that circle; a rectangular Show is given no `rd` at all and keeps its strip of rows along the
-bottom. `make unit-ui` checks the ring's pixels and both layouts.
+logs (`screen: round glass of ...`). The face's clock, its captions and its music bar, the drawer's rows and the
+satellite's own pages lay themselves out inside that circle: the music rail as two columns about its middle rather than
+one down a masked edge, every row of the search keyboard within the chord its own rows leave, and a page's header below
+where the circle begins to cover what stands past the rail; a rectangular Show is given no `rd` at all and keeps its strip
+of rows along the bottom. `make unit-ui` checks the ring's pixels and both layouts, on the Spot's own numbers (`rd 240
+224 230` under a 10-row band, so 480 x 454) - measured 2026-12-28 with the rail stood as it was, its tiles reached radius
+318 where 230 is allowed, which is why none of the five could be read or touched.
 
 The band's rows are still asked for as overscan on a round panel even though our own content no longer needs them: they
 keep another app's buttons above the part of the glass nearest the mask, and swiping along them is how Back works. What
@@ -106,9 +110,10 @@ protocols, and the Shows' protocol B path is as it was.
 
 Still open on the round screen:
 
-- the words (what was said and the reply), toasts, sheets and the keyboard still lay out by the panel's box
+- the words (what was said and the reply), toasts and sheets still lay out by the panel's box
   (`words.c`, `widgets.c`).
-- the music pages' tab rail down the left edge (`music.c`) stands in what a circle masks at that corner.
+- what a list carries past the circle - a row's far end, an album grid's outer column - shows only as it scrolls into it.
+  That is allowed on purpose: a person reaches it by scrolling, and nothing that stays put does.
 - `tools/uishot.c` draws rectangular panels only, so no PC picture shows a round one (it would take an `rd` of its own
   and a mask to draw).
 
