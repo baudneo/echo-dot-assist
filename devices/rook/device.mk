@@ -8,6 +8,8 @@ WAKE    := src/hassmic/wake_pryon.c
 LIBS    := libpryon.so libopus.so libz.so
 # No LED ring: the ring as a band along the bottom of the (round, 480x480) screen, drawn by scripts/device/ringbar.dex
 RING    := src/hassmic/ring_band.c
+# A screen: hassmic's fallback UI on it (a face, Music Assistant, an app switcher), src/ui/ in a process of its own
+SCREEN  := src/hassmic/screen.c
 # NDK system libraries the backend needs (not stock: no stubs for them)
 SYSLIBS := -lOpenSLES
 # No Wi-Fi motion module yet: the Wi-Fi is a Broadcom bcmdhd (rook has no MediaTek Wi-Fi), none of ours applies.

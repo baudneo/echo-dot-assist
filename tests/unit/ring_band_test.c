@@ -32,7 +32,8 @@ int screen_motion_wake(int set) { (void)set; return motion_wake; }
 int screen_slept(void) { return slept; }
 
 const struct board board = { .volume_steps = 100 };
-static volatile int muted, dnd_on, spawns_wake, spawns_act, spawns_timeout, last_timeout;
+static volatile int muted, dnd_on, spawns_wake, spawns_act, spawns_timeout, last_timeout, last_by_ctl;
+static char last_ctl[256], last_dex[160];               /* Android 5.x's way of the timeout write, below */
 int core_muted(void) { return muted; }
 int core_dnd(int set) { (void)set; return dnd_on; }
 static int brightness = 100;
@@ -41,7 +42,14 @@ void core_spawn(char *const argv[])
 {
     if (!strcmp(argv[0], "/system/bin/service") && !strcmp(argv[3], "9")) spawns_wake++;
     if (!strcmp(argv[0], "/system/bin/service") && !strcmp(argv[3], "8")) spawns_act++;   /* userActivity */
-    if (!strcmp(argv[0], "/system/bin/settings")) { spawns_timeout++; last_timeout = atoi(argv[4]); }
+    if (!strcmp(argv[0], "/system/bin/settings")) { spawns_timeout++; last_timeout = atoi(argv[4]); last_by_ctl = 0; }
+    /* where Android is 5.x the same write goes by shell: a line that puts settingsctl.dex in CLASSPATH for app_process,
+     * named "settingsctl" ($0) with the dex and the milliseconds after it (ring_band.c, tools/mksettingsctl.py) */
+    if (!strcmp(argv[0], "/system/bin/sh") && argv[3] && !strcmp(argv[3], "settingsctl")) {
+        spawns_timeout++; last_by_ctl = 1; last_timeout = atoi(argv[5]);
+        snprintf(last_ctl, sizeof last_ctl, "%s", argv[2]);
+        snprintf(last_dex, sizeof last_dex, "%s", argv[4]);
+    }
 }
 void core_run(char *const argv[], char *out, size_t n) { (void)argv; if (n) out[0] = 0; }   /* (isInteractive: not known) */
 
@@ -221,6 +229,18 @@ int main(int argc, char **argv)
     ring_unset("ready-timer"); ms(1700);      /* the fade out (SMOOTH_MS), then the thread's idle second */
     check(last_timeout == 300000, "mic on again: 5 min");
 
+    /* Android 5.x, whose Settings provider refuses a write from a command with no calling package to name: the same
+     * timeout through settingsctl.dex, named by HASSMIC_SETTINGSCTL as ring_band.c names it after its own binary */
+    setenv("HASSMIC_SETTINGSCTL", "/system/hassmic/settingsctl.dex", 1);
+    ring_set("mics-off_on"); muted = 1; ms(1300);
+    check(last_by_ctl && last_timeout == 60000, "Android 5.x: the same minute of screen timeout, written another way");
+    check(!strcmp(last_dex, "/system/hassmic/settingsctl.dex"), "... with the dex where this device keeps it");
+    check(strstr(last_ctl, "CLASSPATH=\"$1\"") && strstr(last_ctl, "exec /system/bin/app_process / Settingsctl"),
+          "... reached app_process through CLASSPATH, its own path and value by position rather than spelled into the line");
+    unsetenv("HASSMIC_SETTINGSCTL");
+    ring_unset("mics-off_on"); muted = 0; ms(1300);
+    check(!last_by_ctl && last_timeout == 300000, "Android 6 and newer: back to the plain settings command, 5 min");
+
     struct ring_light l = { .on = 1, .brightness = 1, .color_brightness = 1, .r = 1, .g = 0.5f, .b = 0, .fill = 100 };  /* yellowish, no effect */
     ring_light_set(&l, 0); ms(450);
     c = px_at(10);
@@ -243,7 +263,8 @@ int main(int argc, char **argv)
     char err[200]; int id = 0, id24 = 0, end = 0; size_t sn = 0;
     const char *two = "name Two\nleds 12\nloop 0\n"
         "500:000000,000000,000000,000000,000000,000000,000000,000000,000000,000000,FF0000,00FF00\n"
-        "500:0000FF,0000FF,0000FF,0000FF,0000FF,0000FF,0000FF,0000FF,0000FF,0000FF,0000FF,0000FF\n";
+        "2000:0000FF,0000FF,0000FF,0000FF,0000FF,0000FF,0000FF,0000FF,0000FF,0000FF,0000FF,0000FF\n";   /* 2 s: the Apply below must land
+                     within it once the ease reached it (~250 ms in); in 500 ms that left ~190 ms, missed under make -j unit (CI) */
     const char *once = "name Once\nleds 12\nloop once\n300:FFFFFF,FFFFFF,FFFFFF,FFFFFF,FFFFFF,FFFFFF,FFFFFF,FFFFFF,FFFFFF,FFFFFF,FFFFFF,FFFFFF\n";
     check(!rd_save(0, two, strlen(two), &id, err, sizeof err) && !rd_save(0, once, strlen(once), &end, err, sizeof err),
           "designs saved");

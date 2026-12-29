@@ -26,6 +26,9 @@
  *            12 on 8149, checked on the first Echo Show).  With "Clock when idle" and the UI's face waiting
  *            (screen_saver) the screen is held on and the UI counts the timeout itself.  An app in front keeps its own
  *            wake locks.
+ *   settingsctl  scripts/device/settingsctl.dex (tools/mksettingsctl.py), run as app_process by this file where Android
+ *            is 5.x only: that Settings provider wants a calling package for every write and the `settings` command has
+ *            none to give, which left the timeout above unwritable (screen_timeout, below).
  */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE                     /* pipe2 on glibc */
@@ -37,6 +40,8 @@
 #include "screen.h"
 #include "afe_parcel.h"
 #include "compat.h"
+#include "logread.h"
+#include "monocond.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -338,7 +343,7 @@ static int render_px(int p, struct rgb *row, int w, long long t, int arg, float 
 /* ---------------------------------------------------------------- state */
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t cv = PTHREAD_COND_INITIALIZER;
+MONO_COND(cv)
 static struct { long long at; int arg, on, ms; } act[P_COUNT];     /* ms: how long it shows (pats', or its design's) */
 static struct ring_light light = { .on = 0, .brightness = 1, .color_brightness = 1, .r = 1, .g = 1, .b = 1, .effect = E_NONE, .fill = 100 }, flash;
 static long long flash_until;
@@ -581,12 +586,54 @@ static void screen_wake(void)
     run_quiet(wake); screen_activity();
 }
 
+/* Android 5.x's SettingsProvider notes a WRITE_SETTINGS app-op for every write it is asked for, and AppOpsService
+ * refuses a note whose calling package is null - which is all the `settings` command has to give, being a plain program
+ * rather than an app.  So as our user (device.conf DAEMON_USER: system) rook could not set its screen timeout at all:
+ * "null from uid 1000 not allowed to perform WRITE_SETTINGS", the Setting left as it was and the command exiting 0 all
+ * the same (rook, 2026-12-27; root and adb's shell get past the same command because they own every uid, while `content
+ * insert` on the same uri fails it too).  The newer Echos here have always written the timeout this way - the Shows, on
+ * 7.1 and 9 (docs/re-checkers.md) - so what is asked for is only the null filled in, and only where Android is 5.x:
+ * tools/mksettingsctl.py, naming "android", a package our uid holds on every Android of them. */
+static int settings_pkg(void)
+{
+    if (getenv("HASSMIC_SETTINGSCTL")) return 1;             /* where the dex is: the PC's test, a try on any model */
+#ifdef __ANDROID__
+    char v[PROP_VALUE_MAX] = "";
+    int sdk = __system_property_get("ro.build.version.sdk", v) > 0 ? atoi(v) : 0;
+    return sdk >= 1 && sdk <= 22;
+#else
+    return 0;                                               /* the PC has no properties: the plain command, as the test wants */
+#endif
+}
+
+/* one of the dex programs next to this binary, where install-system.sh and the bundles put them */
+static const char *dex_next(const char *name, char *buf, size_t n)
+{
+    ssize_t k = readlink("/proc/self/exe", buf, n - 32);
+    if (k <= 0) { snprintf(buf, n, "/data/local/hassmic/%s", name); return buf; }
+    buf[k] = 0;
+    char *s = strrchr(buf, '/');
+    strcpy(s ? s + 1 : buf, name);
+    return buf;
+}
+
 static void screen_timeout(int ms)
 {
     char v[16]; snprintf(v, sizeof v, "%d", ms);
-    char *argv[] = { "/system/bin/settings", "put", "system", "screen_off_timeout", v, NULL };
-    run_quiet(argv);
-    fprintf(stderr, "band: the screen sleeps after %d s\n", ms / 1000);
+    if (settings_pkg()) {
+        /* the same write through the framework's interface with the package named.  The dex reaches app_process the way
+         * every dex here does - in CLASSPATH - and its own path and value follow by position, so nothing of ours is
+         * ever re-read by the shell (app_process takes no -cp of its own on 5.x: it aborts over the argument) */
+        char cmd[PATH_MAX + 96], dex[PATH_MAX];
+        const char *e = getenv("HASSMIC_SETTINGSCTL"), *d = e ? e : dex_next("settingsctl.dex", dex, sizeof dex);
+        snprintf(cmd, sizeof cmd, "CLASSPATH=\"$1\" exec /system/bin/app_process / Settingsctl system screen_off_timeout \"$2\"");
+        char *argv[] = { "/system/bin/sh", "-c", cmd, "settingsctl", (char *)d, v, NULL };
+        run_quiet(argv);
+    } else {
+        char *argv[] = { "/system/bin/settings", "put", "system", "screen_off_timeout", v, NULL };
+        run_quiet(argv);
+    }
+    LOGT(LOG_LIGHTS, "band: the screen sleeps after %d s\n", ms / 1000);
 }
 
 static const char *dex_path(void)
@@ -780,15 +827,15 @@ static void *band_thread(void *arg)
                Not while the timeout is the UI's (the clock: NEVER here), which hears it as "mo" itself */
             int mv = screen_motion(), dnd = core_dnd(-1) > 0;
             if (mv && !moved && !dnd && screen_motion_wake(-1) > 0) {
-                if (screen_slept()) fprintf(stderr, "band: motion, the screen left dark (put out from the drawer)\n");
+                if (screen_slept()) LOGT(LOG_LIGHTS, "band: motion, the screen left dark (put out from the drawer)\n");
                 else if (screen_interactive() != 1) {
-                    fprintf(stderr, "band: motion wakes the screen\n");
+                    LOGT(LOG_LIGHTS, "band: motion wakes the screen\n");
                     last_wake = now; screen_wake(); /* (WAKE_EVERY: a pattern's wake right after waits) */
                 }
             }
             int hold = mv && !dnd && screen_motion_keep(-1) > 0 && t != NEVER_MS;
             if (hold != motion_held)
-                fprintf(stderr, "band: motion %s\n", hold ? "keeps the screen on" : !mv ? "no more: the timeout from now"
+                LOGT(LOG_LIGHTS, "band: motion %s\n", hold ? "keeps the screen on" : !mv ? "no more: the timeout from now"
                         : "holds the screen no more (the clock's turn, Do not disturb or switched off): the timeout from now");
             if ((hold && now >= motion_act) || (motion_held && !hold)) {
                 screen_activity();                  /* (a dark screen stays asleep under it: checkers, 2026-11-12) */
@@ -802,7 +849,7 @@ static void *band_thread(void *arg)
             /* no renderer for these rows: again at retry_at, meanwhile a second at a time for the checks above (Wi-Fi
                motion's wake would be up to 30 s late); a new height ("Light band") tries again at once */
             pthread_mutex_lock(&lock);
-            struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts); ts.tv_sec += 1;
+            struct timespec ts = mono_in(1000);
             if (rows == want && !wake_req) pthread_cond_timedwait(&cv, &lock, &ts);
             pthread_mutex_unlock(&lock);
             continue;
@@ -814,7 +861,7 @@ static void *band_thread(void *arg)
             if (rc == -2) {                         /* the screen UI on its way (screen.c gives it 30 s): soon again */
                 if (!waited++) fprintf(stderr, "band: waiting for the screen UI\n");
                 pthread_mutex_lock(&lock);
-                struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts); ts.tv_sec += 1;
+                struct timespec ts = mono_in(1000);
                 if (rows == want) pthread_cond_timedwait(&cv, &lock, &ts);
                 pthread_mutex_unlock(&lock);
                 continue;
@@ -852,7 +899,7 @@ static void *band_thread(void *arg)
                 off_ui = 0; have_rows = -1; continue;   /* overscan (its grip) ringbar.dex's "off" gives back) */
             }
             pthread_mutex_lock(&lock);
-            struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts); ts.tv_sec += 1;
+            struct timespec ts = mono_in(1000);
             if (rows == have_rows && !wake_req) pthread_cond_timedwait(&cv, &lock, &ts);
             pthread_mutex_unlock(&lock);
             continue;
@@ -907,12 +954,10 @@ static void *band_thread(void *arg)
             long long nw = mono_ns();
             frame_at += FRAME_NS;
             if (frame_at < nw || frame_at > nw + 2 * FRAME_NS) frame_at = nw + FRAME_NS;      /* late, or the band was still */
-            struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts);
-            long long ns = ts.tv_nsec + (frame_at - nw);
-            ts.tv_sec += ns / 1000000000LL; ts.tv_nsec = ns % 1000000000LL;
+            struct timespec ts = { frame_at / 1000000000LL, frame_at % 1000000000LL };
             pthread_cond_timedwait(&cv, &lock, &ts);
         } else {                                    /* dark: until something changes, or the timeout check is due */
-            struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts); ts.tv_sec += 1;
+            struct timespec ts = mono_in(1000);
             if (!wake_req && changes == seen_changes && rows == have_rows) pthread_cond_timedwait(&cv, &lock, &ts);
         }
         pthread_mutex_unlock(&lock);
@@ -929,7 +974,6 @@ void ring_start(void (*run)(const char *op, const char *name), void (*reloaded)(
     (void)run; (void)reloaded;                      /* no ledctrl here, and no set root installs */
     pthread_mutex_lock(&lock);
     int go = !started; started = 1;
-    if (!rows_set && board.round_px) rows = 40;                  /* a chord of 10 rows of a circle is a sliver; 40 shows 66 degrees of the ring and leaves a dialog's buttons above it */
     pthread_mutex_unlock(&lock);
     if (!go) return;
     ring_reload();                                  /* the designs applied before */
@@ -1027,7 +1071,18 @@ void ring_unset(const char *pattern)
     pthread_mutex_unlock(&lock);
 }
 
+int ring_pattern_active(const char *pattern)
+{
+    int i = find(pattern, NULL);
+    if (i < 0) return 0;
+    pthread_mutex_lock(&lock);
+    int active = act[i].on && (act[i].ms < 0 || now_ms() < act[i].at + act[i].ms);
+    pthread_mutex_unlock(&lock);
+    return active;
+}
+
 void ring_tick(void) {}
+int ring_follows_beam(void) { return 0; }      /* two microphones tell directions apart too poorly */
 
 void ring_light_live(int on) { (void)on; }     /* the band has no live ring (ringlive.h) */
 int ring_live_acs(void) { return 0; }

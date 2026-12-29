@@ -149,9 +149,63 @@ async def main(e):
     await until(lambda: ringing() == (True, "90 s"))
     t0 = time.monotonic(); await until(lambda: ringing() == (False, ""), 5)
     check(ringing() == (False, "") and time.monotonic() - t0 < 3, f"rings out after the ring time: {time.monotonic() - t0:.1f} s")
+
+    # A timer that ends while the Echo answers waits with its sound: the ring's time begins when it is heard, not before
+    rings = lambda log=None: sum(int(p) > 6000 for p in re.findall(r"earcon: 5760 samples @ 48000 Hz, peak (\d+)", echo_log() if log is None else log))    # (the wake sound's stand-in: 6000)
+    async def answer(s):
+        """a reply of S seconds, begun"""
+        started.clear(); proc.send_signal(signal.SIGUSR1); await asyncio.wait_for(started.wait(), 5)
+        cli.send_voice_assistant_event(Ev.VOICE_ASSISTANT_STT_END, {"text": "tell me a story"})
+        n = os.path.getsize(play)
+        cli.send_voice_assistant_event(Ev.VOICE_ASSISTANT_TTS_END, {"url": f"http://127.0.0.1:{e.HTTP_PORT}/long.wav?s={s}"})
+        cli.send_voice_assistant_event(Ev.VOICE_ASSISTANT_RUN_END, None)
+        await until(lambda: os.path.getsize(play) > n)
+    finish = lambda id, name: cli.send_voice_assistant_timer_event(Tm.VOICE_ASSISTANT_TIMER_FINISHED, id, name, 60, 0, False)
+    idle = lambda: echo_log().count("speaking -> idle")
+    n, i = rings(), idle(); await answer(3); finish("u1", "tea")
+    await until(lambda: idle() > i, 8)
+    # by the log's order: the ring begins within 20 ms of the answer's end, before or after the wait above looks again
+    early = rings(echo_log().rpartition("speaking -> idle")[0]) - n
+    check(early == 0 and ringing() == (True, "tea"), f"a timer that ends in an answer longer than its ring time makes no sound in it, and counts as ringing: {early}, {ringing()}")
+    t0 = time.monotonic(); await until(lambda: rings() > n, 2)
+    check(rings() > n, "it rings once the answer is over")
+    await until(lambda: ringing() == (False, ""), 5)
+    check(rings() > n and ringing() == (False, "") and 0.8 < time.monotonic() - t0 < 3, f"for its ring time: {time.monotonic() - t0:.1f} s")
+
+    i = idle(); await answer(3); finish("u2", "tea"); await until(lambda: ringing()[0])
+    n = rings(); cli.button_command(by["stop_ringing"].key); await until(lambda: idle() > i, 8); await asyncio.sleep(0.5)
+    check(rings() == n and ringing() == (False, ""), f"one stopped during the answer stays stopped: {rings() - n}, {ringing()}")
+
+    # Home Assistant's media is no answer: a radio plays for hours, and the ring sounds over it at once
+    n, i, size = rings(), idle(), os.path.getsize(play)
+    cli.media_player_command(mp[0].key, media_url=f"http://127.0.0.1:{e.HTTP_PORT}/long.wav?s=6")
+    await until(lambda: os.path.getsize(play) > size); finish("m1", "tea"); await until(lambda: rings() > n, 2)
+    check(rings() > n and idle() == i, f"a timer that ends while media plays rings over it: {rings() - n}")
+    await until(lambda: ringing() == (False, ""), 4)
+    check(ringing() == (False, "") and idle() == i, f"and rings out before the media is over: {ringing()}")
+    await until(lambda: idle() > i, 8)
+
+    page.set(timer_ring=2); n = rings(); finish("u3", "tea"); await until(lambda: rings() > n)
+    i = idle(); await answer(3); await until(lambda: ringing() == (False, ""), 3.5)
+    check(ringing() == (False, "") and idle() == i, f"a ring heard before the answer gets no more time by it: {ringing()}")
+    n = rings(); await until(lambda: idle() > i, 8); await asyncio.sleep(0.5)
+    check(rings() == n, "and does not come back after it")
+
+    n = rings(); finish("u4", "tea"); await until(lambda: rings() > n)
+    i = idle(); await answer(3); finish("u5", "eggs"); await until(lambda: idle() > i, 8); n = rings()
+    await until(lambda: rings() > n, 2)
+    check(rings() > n and ringing() == (True, "tea, eggs"), f"a second timer that ends in the answer rings after it, with the first: {ringing()}")
+    await until(lambda: ringing() == (False, ""), 5); check(ringing() == (False, ""), "and they ring out")
+
+    page.set(timer_ring=0); i = idle(); await answer(3); finish("u6", "tea"); await until(lambda: idle() > i, 8); n = rings()
+    await until(lambda: rings() >= n + 6, 5)
+    check(rings() >= n + 6 and ringing() == (True, "tea"), "ring time 0: it rings after the answer until it is stopped")
+    cli.button_command(by["stop_ringing"].key); await until(lambda: ringing() == (False, ""))
+    check(ringing() == (False, ""), "and the stop ends it")
     page.set(timer_ring=60)
 
-    proc.send_signal(signal.SIGUSR1); await asyncio.wait_for(started.wait(), 5)
+    # cleared first: still set from the run before, the wait returned at once and the error reached an idle Echo (CI)
+    started.clear(); proc.send_signal(signal.SIGUSR1); await asyncio.wait_for(started.wait(), 5)
     cli.send_voice_assistant_event(Ev.VOICE_ASSISTANT_ERROR, {"code": "stt-no-text-recognized", "message": "nothing heard"})
     await sync(cli)
     started.clear(); proc.send_signal(signal.SIGUSR1); await asyncio.wait_for(started.wait(), 5)
@@ -218,7 +272,17 @@ async def main(e):
     check(info.api_encryption_supported and info.api_encryption_provisionable, "device info: encryption supported and provisionable")
     check("api_encryption_supported=Noise_NNpsk0" in open(mdns).read() and "api_encryption=" not in open(mdns).read(), "mDNS without a key: api_encryption_supported only")
     key = base64.b64encode(os.urandom(32))
+    check(page.state().get("ha_key") == {"keyed": 0, "refused": False}, f"page: no key, nothing refused: {page.state().get('ha_key')}")
+    # Home Assistant before 2026.8 sends the key over its plaintext link (issue #310): refused, and the page says so,
+    # but only for a link of Home Assistant's (subscribed to states), not for anyone who connects and asks
+    other = APIClient("127.0.0.1", PORT, None); await asyncio.wait_for(other.connect(login=True), 5)
+    check(await asyncio.wait_for(other.noise_encryption_set_key(key), 5) is False and page.state()["ha_key"]["refused"] is False,
+          "a plaintext key from a link that never subscribed: refused, not Home Assistant's")
+    await other.disconnect()
     check(await asyncio.wait_for(cli.noise_encryption_set_key(key), 5) is False, "key refused over plaintext")
+    check(page.state()["ha_key"] == {"keyed": 0, "refused": True}, f"page: Home Assistant's plaintext key refused: {page.state()['ha_key']}")
+    await until(lambda: "Home Assistant before 2026.8" in echo_log(), 3)
+    check(echo_log().count("Home Assistant before 2026.8 sends the key that way") == 2, "log: names Home Assistant before 2026.8, once for each of the two links")
     try:
         bad = APIClient("127.0.0.1", PORT, None, noise_psk=base64.b64encode(os.urandom(32)).decode()); await asyncio.wait_for(bad.connect(), 5); ok = False
     except InvalidEncryptionKeyAPIError as e: ok = e.received_name == "echo-dot"
@@ -232,6 +296,7 @@ async def main(e):
     check(open(os.path.join(state, "api_key")).read().strip() == key.decode() and oct(os.stat(os.path.join(state, "api_key")).st_mode & 0o777) == "0o600",
           "key stored in state/api_key, mode 600")
     check("api_encryption=Noise_NNpsk0" in open(mdns).read(), "mDNS service file rewritten: api_encryption")
+    check(page.state()["ha_key"] == {"keyed": 1, "refused": False}, f"page: keyed, the warning gone: {page.state()['ha_key']}")
     try: await asyncio.wait_for(cli.device_info(), 3); ok = False
     except Exception: ok = True
     check(ok, "the plaintext connection from before is closed on its next request")
@@ -311,6 +376,25 @@ async def main(e):
     move("50.9375", "6.9603")
     await until(lambda: read("zone") == "Europe/Berlin home DE DE -\n", 3)
     check(read("zone") == "Europe/Berlin home DE DE -\n", f"the location back: its country's zone: {read('zone')!r}")
+    # a Home Assistant that sends the zone as numbers alone (GetTimeResponse field 3, ParsedTimezone; ESPHome 2026.9
+    # deprecated field 2, the text): London's rule, without its names GMT/BST also Lisbon's and the Canaries'; the
+    # home's DE has no zone of it, the Wi-Fi's GB does.  aioesphomeapi sends both, so the message is made here and sent
+    # on the keyed link as an answer of its own (hassmic asks again only on a subscription or 6 h on: none crosses it)
+    from aioesphomeapi.api_pb2 import GetTimeResponse, ParsedTimezone, DSTRule
+    from aioesphomeapi.posix_tz import parse_posix_tz
+    open(os.path.join(state, "country"), "w").write("GB\n")
+    pz = parse_posix_tz("GMT0BST,M3.5.0/1,M10.5.0")
+    rule = lambda r: DSTRule(time_seconds=r.time_seconds, day=r.day, type=int(r.type), month=r.month, week=r.week, day_of_week=r.day_of_week)
+    msg = GetTimeResponse(epoch_seconds=int(time.time()), parsed_timezone=ParsedTimezone(std_offset_seconds=pz.std_offset_seconds,
+                          dst_offset_seconds=pz.dst_offset_seconds, dst_start=rule(pz.dst_start), dst_end=rule(pz.dst_end)))
+    enc._connection.send_messages((msg,))
+    # both files: hassmic writes state/zone, then state/timezone (clock.c), and the second came late under load (CI)
+    await until(lambda: read("zone").startswith("Europe/London ") and read("timezone") == "Europe/London\n", 5)
+    check(read("timezone") == "Europe/London\n" and read("zone") == "Europe/London wifi GB DE GB\n",
+          f"field 3 alone: its numbers matched, the Wi-Fi's GB tells London from Lisbon: {read('timezone')!r} {read('zone')!r}")
+    await until(lambda: "time zone: Home Assistant's, Europe/London (<+00>0<+01>-1,M3.5.0/1,M10.5.0)" in echo_log(), 5)
+    check("time zone: Home Assistant's, Europe/London (<+00>0<+01>-1,M3.5.0/1,M10.5.0)" in echo_log(), "the log gives the rule as made of the numbers")
+    open(os.path.join(state, "country"), "w").write("")
     started.clear(); mic.clear()
     enc.subscribe_voice_assistant(handle_start=handle_start, handle_stop=handle_stop, handle_audio=handle_audio, handle_announcement_finished=handle_finished)
     await sync(enc); proc.send_signal(signal.SIGUSR1)
@@ -375,12 +459,16 @@ async def main(e):
     check(isinstance(lux, SensorInfo) and lux.device_class == "illuminance" and lux.unit_of_measurement == "lx" and int(lux.state_class) == 1
           and conf().get("light_sensor") == "on", "light sensor switched on on the page: illuminance listed, kept in the settings file")
     await until(lambda: last3(lux.key, SensorState) is not None)
-    with open(env["HASSMIC_LUX"], "w") as f: f.write("68\n")                # flicker: not sent
-    await asyncio.sleep(1.5)                                               # the sensor is read once a second
-    with open(env["HASSMIC_LUX"], "w") as f: f.write("150\n")
+    def lux_to(v):
+        with open(env["HASSMIC_LUX"], "w") as f: f.write(f"{v}\n")
+    # flicker of 12 % (a 24-27 lx room sent every swing, forum 2026-12-23) and a lone 0 for a second: neither goes out
+    # (luxfilt.h: the median of 5 s, then 20 %, at least 2 lx); the sensor is read once a second
+    for v in (75, 67, 75, 67): lux_to(v); await asyncio.sleep(1.1)
+    lux_to(0); await asyncio.sleep(1.1); lux_to(67); await asyncio.sleep(2.2)
+    lux_to(150)
     await until(lambda: last3(lux.key, SensorState) == 150)
     sent = [x.state for x in st3 if isinstance(x, SensorState) and x.key == lux.key]
-    check(sent == [67, 150], f"illuminance from the sensor file, sent on a real change, not on flicker: {sent}")
+    check(sent == [67, 150], f"illuminance from the sensor file, sent on a real change, not on flicker or a lone 0: {sent}")
 
     # The Echo Show's backlight (issue #126): stock's "Adaptive brightness", the level without it, the curve's adjustment
     # with it.  Into state/config, which root's main.sh backlight sets as Android's settings (tests/unit/backlight_test.py)

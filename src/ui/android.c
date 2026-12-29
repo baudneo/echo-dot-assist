@@ -33,7 +33,9 @@
  *   Back      a KEYCODE_BACK pair through InputManager.injectInputEvent (uid system has INJECT_EVENTS)
  *   band      the light band (ring_band.c): the window manager's overscan for its rows (every app is laid out above
  *             them; as ringbar.dex did, which this replaces where the UI runs), a layer of its own over everything,
- *             one row per frame from hassmic ("band <w>" + w ARGB pixels), repeated down the band
+ *             one row per frame from hassmic ("band <w>" + w ARGB pixels), repeated down the band.  On a round panel
+ *             (HMUI_ROUND) the band's rows are still asked for, but that same row is laid round the edge of the glass
+ *             instead - clockwise from six o'clock, each pixel as bright as it is lit over a clear layer (gfx_ring)
  *   words     what was said, the reply and the timers (words.c): a layer of its own the size of ours, TRANSLUCENT,
  *             over ours and every window, under the band; shown whatever is in front, hidden while the drawer is
  *             out.  Drawn only when what it shows changes; fades and a ringing timer's pulse are SurfaceControl.setAlpha
@@ -67,6 +69,9 @@
 
 #define LAYER      1999990000           /* under the band's 2000000000, over every window (type x 10000 + 1000) */
 #define BAND_LAYER 2000000000           /* above every window and ours; the boot animation sits at 2^30 */
+/* A round panel's light goes above even the grip's rows, whose black strip would otherwise cut a notch out of the arc
+ * where it passes the top of the glass */
+#define RING_LAYER (BAND_LAYER + 1)
 #define WORDS_LAYER 1999995000          /* over ours, under the band's */
 #define ART_PX     400                  /* artwork kept at this size (the music view's), asked of Music Assistant too */
 /* The grip: rows along the top that no app has (overscan, as the band's along the bottom), so that a pull to open the
@@ -84,9 +89,9 @@ static JavaVM *vm;
 static jclass c_rect, c_session, c_sc, c_surface, c_sm, c_pm_stub, c_amn, c_list, c_cn, c_intent, c_ipm_stub, c_plist,
               c_obj, c_am, c_res, c_bitmap, c_config, c_canvas, c_tpaint, c_typeface, c_textutils, c_truncate,
               c_bfactory, c_im, c_keyevent, c_clock, c_dmg, c_wm_stub, c_scb;
-static jmethodID m_below, m_rect, m_sleep, m_wake, m_bmp_copy, m_session, m_sc_init, m_open, m_close, m_layer, m_pos, m_show, m_hide, m_alpha, m_surface, m_copy,
+static jmethodID m_below, m_rect, m_sleep, m_wake, m_wake1, m_bmp_copy, m_session, m_sc_init, m_open, m_close, m_layer, m_pos, m_show, m_hide, m_alpha, m_surface, m_copy,
                  m_service, m_pm_as, m_interactive, m_amn_default, m_tasks, m_start, m_size, m_get, m_cn_pkg,
-                 m_intent0, m_intent, m_cat, m_classname, m_package, m_flags, m_ipm_as, m_query, m_plist_get,
+                 m_intent0, m_intent, m_cat, m_classname, m_package, m_flags, m_ipm_as, m_query, m_query1, m_plist_get,
                  m_tostring, m_am_init, m_am_add, m_am_close, m_res_system, m_res_dm, m_res_cfg, m_res_init,
                  m_res_text, m_res_draw, m_dr_bounds, m_dr_draw, m_bmp_create, m_bmp_crop, m_bmp_scale, m_bmp_recycle,
                  m_bmp_w, m_bmp_h, m_canvas, m_drawtext, m_tpaint, m_textsize, m_settf, m_measure, m_metrics,
@@ -154,7 +159,8 @@ static const struct { jmethodID *v; const char *c, *n, *s; int st, from, to; } m
     J(m_package, "android/content/Intent", "setPackage", "(Ljava/lang/String;)Landroid/content/Intent;", 0),
     J(m_flags, "android/content/Intent", "addFlags", "(I)Landroid/content/Intent;", 0),
     J(m_ipm_as, "android/content/pm/IPackageManager$Stub", "asInterface", "(Landroid/os/IBinder;)Landroid/content/pm/IPackageManager;", 1),
-    J(m_query, "android/content/pm/IPackageManager", "queryIntentActivities", "(Landroid/content/Intent;Ljava/lang/String;II)Landroid/content/pm/ParceledListSlice;", 0),
+    JV(m_query, "android/content/pm/IPackageManager", "queryIntentActivities", "(Landroid/content/Intent;Ljava/lang/String;II)Ljava/util/List;", 0, 0, 24),
+    JV(m_query1, "android/content/pm/IPackageManager", "queryIntentActivities", "(Landroid/content/Intent;Ljava/lang/String;II)Landroid/content/pm/ParceledListSlice;", 0, 24, 0),
     J(m_plist_get, "android/content/pm/ParceledListSlice", "getList", "()Ljava/util/List;", 0),
     J(m_tostring, "java/lang/Object", "toString", "()Ljava/lang/String;", 0),
     J(m_am_init, "android/content/res/AssetManager", "<init>", "()V", 0),
@@ -195,7 +201,8 @@ static const struct { jmethodID *v; const char *c, *n, *s; int st, from, to; } m
     J(m_below, "android/view/SurfaceControl", "screenshot", "(Landroid/graphics/Rect;IIIIZI)Landroid/graphics/Bitmap;", 1),
     J(m_rect, "android/graphics/Rect", "<init>", "()V", 0),
     J(m_sleep, "android/os/IPowerManager", "goToSleep", "(JII)V", 0),
-    J(m_wake, "android/os/IPowerManager", "wakeUp", "(JLjava/lang/String;Ljava/lang/String;)V", 0),
+    JV(m_wake, "android/os/IPowerManager", "wakeUp", "(J)V", 0, 0, 23),
+    JV(m_wake1, "android/os/IPowerManager", "wakeUp", "(JLjava/lang/String;Ljava/lang/String;)V", 0, 23, 0),
     J(m_bmp_copy, "android/graphics/Bitmap", "copy", "(Landroid/graphics/Bitmap$Config;Z)Landroid/graphics/Bitmap;", 0),
 };
 static const struct { jfieldID *v; const char *c, *n, *s; int st; } fields[] = {
@@ -412,8 +419,8 @@ static jobject launchers(JNIEnv *env, jobject pm, const char *pkg)
     jobject i = (*env)->NewObject(env, c_intent, m_intent, (*env)->NewStringUTF(env, "android.intent.action.MAIN"));
     (*env)->CallObjectMethod(env, i, m_cat, (*env)->NewStringUTF(env, "android.intent.category.LAUNCHER"));
     if (pkg) (*env)->CallObjectMethod(env, i, m_package, (*env)->NewStringUTF(env, pkg));
-    jobject sl = (*env)->CallObjectMethod(env, pm, m_query, i, NULL, 0, 0);
-    jobject l = sl ? (*env)->CallObjectMethod(env, sl, m_plist_get) : NULL;
+    jobject sl = m_query1 ? (*env)->CallObjectMethod(env, pm, m_query1, i, NULL, 0, 0) : NULL;
+    jobject l = m_query1 ? (sl ? (*env)->CallObjectMethod(env, sl, m_plist_get) : NULL) : (*env)->CallObjectMethod(env, pm, m_query, i, NULL, 0, 0);
     return failed(env, "queryIntentActivities") ? NULL : l;
 }
 
@@ -571,6 +578,10 @@ static void p_apps(void *ctx)
 /* ---------------------------------------------------------------- the lists' images */
 
 
+/* A round panel's light, kept from the start (ui_main) for the band's layer to draw into (band_draw): the glass's own
+ * circle in the display's pixels, and the lit ring worked into it - its middle radius glass_r, its thickness glass_t,
+ * extending inward from the outer edge.  glass_r 0: there is no ring, and the band is the strip of rows elsewhere. */
+static int glass_cx, glass_cy, glass_r, glass_t;
 static int disp_w, disp_h, disp_rot, layer_h;                   /* the display (logical, the band's rows too) and our layer */
 
 /* asked for by the scene: key at px, until hassmic's answer is decoded (UI thread only) */
@@ -767,7 +778,7 @@ static int power(int on)                                        /* the screen of
     JNIEnv *env = ui_env;
     if (!power_ || (*env)->PushLocalFrame(env, 8)) return 0;
     jlong t = (*env)->CallStaticLongMethod(env, c_clock, m_uptime);
-    if (on) (*env)->CallVoidMethod(env, power_, m_wake, t, (*env)->NewStringUTF(env, "hassmic:touch"), (*env)->NewStringUTF(env, "hassmic"));
+    if (on) m_wake1 ? (*env)->CallVoidMethod(env, power_, m_wake1, t, (*env)->NewStringUTF(env, "hassmic:touch"), (*env)->NewStringUTF(env, "hassmic")) : (*env)->CallVoidMethod(env, power_, m_wake, t);
     else (*env)->CallVoidMethod(env, power_, m_sleep, t, 4 /* GO_TO_SLEEP_REASON_POWER_BUTTON */, 0);
     int ok = !failed(env, on ? "wakeUp" : "goToSleep");
     (*env)->PopLocalFrame(env, NULL);
@@ -911,11 +922,23 @@ static void grip_draw(JNIEnv *env, int drawer)
     if (!grip_l.shown) layer_show(env, &grip_l, 1);
 }
 
-/* a row of the band (0xAARRGGBB little-endian, as ringbar.dex took them) down all its rows */
+/* a row of the band (0xAARRGGBB little-endian, as ringbar.dex took them) down all its rows; on a round panel laid round
+ * the edge of the glass instead, where the same row says how lit each part of the ring is */
 static void band_draw(JNIEnv *env, const uint8_t *row, int w)
 {
     ANativeWindow_Buffer buf;
     if (!band_l.win || ANativeWindow_lock(band_l.win, &buf, NULL)) return;
+    if (glass_r > 0) {                             /* the ring along the glass's edge, on its own square translucent layer */
+        static uint32_t col[4096];                 /* ("band <w>" is asked for at most that many of them) */
+        if (w > 4096) w = 4096;
+        for (int x = 0; x < w; x++) col[x] = (uint32_t)row[4 * x + 2] << 16 | (uint32_t)row[4 * x + 1] << 8 | row[4 * x];
+        memset(buf.bits, 0, (size_t)buf.stride * 4 * buf.height);      /* cleared first: what is not lit shows through */
+        struct gfx g = { buf.bits, buf.width, buf.height, buf.stride, { 0, 0, buf.width, buf.height } };
+        gfx_ring(&g, (float)glass_cx, (float)glass_cy, (float)glass_r, (float)glass_t, col, w);
+        ANativeWindow_unlockAndPost(band_l.win);
+        if (!band_l.shown) layer_show(env, &band_l, 1);
+        return;
+    }
     if (w > buf.width) w = buf.width;
     uint32_t *d0 = buf.bits;
     for (int x = 0; x < w; x++) d0[x] = 0xFF000000u | (uint32_t)row[4 * x + 2] | (uint32_t)row[4 * x + 1] << 8 | (uint32_t)row[4 * x] << 16;
@@ -981,6 +1004,7 @@ static void *ui_main(void *arg)
     setvbuf(stdout, NULL, _IOLBF, 0);
     if (resolve(env)) exit(3);
     const char *b = getenv("HMUI_BAND"); int band = b ? atoi(b) : 0;
+    const char *rp = getenv("HMUI_ROUND"); int round_px = rp ? atoi(rp) : 0;   /* the glass's diameter, 0 rectangular */
     jobject dmg = (*env)->CallStaticObjectMethod(env, c_dmg, m_dmg_get);
     jobject di = dmg ? (*env)->CallObjectMethod(env, dmg, m_dinfo, 0) : NULL;
     if (failed(env, "display") || !di) exit(4);
@@ -988,11 +1012,19 @@ static void *ui_main(void *arg)
      * an app that turns it (Kiosk Satellite can, docs/kiosk-satellite.md) is turned back by root's kiosk_tick within
      * 10 s, meanwhile the grip, the band's Back and the drawer map as in landscape */
     int W = (*env)->GetIntField(env, di, f_di_w), H = (*env)->GetIntField(env, di, f_di_h), rot = (*env)->GetIntField(env, di, f_di_rot);
+    /* A round panel (the Spot) lights the edge of its glass instead of a strip along the bottom: the circle inscribed in
+     * the square panel, with a ring `band` rows thick worked into it from the outer edge inward.  Its layer then covers
+     * the whole panel and is translucent, so only what is lit shows - over an app or over our own screen alike.  A
+     * panel that is not square would want its layer off-centre as well, and none like that is known: it keeps the strip. */
+    int glass = round_px > 0 && W == H ? (round_px < W ? round_px : W) : 0;   /* the glass, in a panel square as it is */
+    if (glass && band >= glass / 2) band = glass / 2 - 1;       /* otherwise the ring leaves no glass to draw on */
+    if (glass) glass_cx = W / 2, glass_cy = H / 2, glass_t = band, glass_r = band ? glass / 2 - band / 2 : 0;
     int h = H - band - GRIP;
     disp_w = W; disp_h = H; disp_rot = rot; layer_h = h;
     if (W <= 0 || h <= 0 || layer_make(env, &screen_l, "hassmic-screen", W, h, GRIP, LAYER, 1)) { say("no layer"); exit(5); }
     overscan(env, rot, band, GRIP);                             /* band 0: none along the bottom */
-    if (band > 0 && layer_make(env, &band_l, "hassmic-band", W, band, GRIP + h, BAND_LAYER, 1)) say("no band layer");
+    if (glass && band > 0 && layer_make(env, &band_l, "hassmic-band", W, H, 0, RING_LAYER, 0)) say("no band layer");
+    else if (!glass && band > 0 && layer_make(env, &band_l, "hassmic-band", W, band, GRIP + h, BAND_LAYER, 1)) say("no band layer");
     if (layer_make(env, &grip_l, "hassmic-grip", W, GRIP, 0, BAND_LAYER, 1)) say("no grip layer"); else grip_draw(env, 0);
     if (layer_make(env, &words_l, "hassmic-words", W, h, GRIP, WORDS_LAYER, 0)) { say("no words layer"); words_l.win = NULL; }
     jobject tf = (*env)->GetStaticObjectField(env, c_typeface, f_tf_default);
@@ -1016,10 +1048,35 @@ static void *ui_main(void *arg)
     }
     struct scene *s = scene_new(W, h, band, &plat, NULL, mono_ms());
     the_scene = s;
+    /* A round panel (the Spot): the glass is the circle inscribed in the square panel, its corners masked away and its
+     * light along that edge.  Said to the scene as rd (scene.h) so its content keeps inside what a person can see and
+     * touch: this layer begins below the grip's rows, so the glass's middle is that much above the layer's own centre.
+     * A rectangular Show has no HMUI_ROUND and sends nothing, where every row has the layer's whole width. */
+    if (glass) {
+        char rd[48];
+        snprintf(rd, sizeof rd, "rd %d %d %d", W / 2, H / 2 - GRIP, glass / 2 - band);
+        scene_msg(s, rd, mono_ms());
+        say("screen: round glass of %d px, light %d rows wide; content keeps to r %d about %d,%d",
+            glass, band, glass / 2 - band, W / 2, H / 2);
+    }
     scene_words_grab(s, t.fd >= 0 ? 0 : -1);
     { pthread_t dt; if (!pthread_create(&dt, NULL, decode_thread, NULL)) pthread_detach(dt); }
-    char loc[PROP_VALUE_MAX] = "";                              /* 12-hour clock where the locale has it */
-    __system_property_get("persist.sys.locale", loc);
+    char loc[PROP_VALUE_MAX], lang[PROP_VALUE_MAX], region[PROP_VALUE_MAX] = ""; /* 12-hour clock where the locale has it */
+    // check user-selected locale
+    if (__system_property_get("persist.sys.locale", loc) == 0) {
+        // check legacy split user-selected locale
+        if (__system_property_get("persist.sys.language", lang) == 0 || __system_property_get("persist.sys.country", region) == 0) {
+            // check device locale
+            if (__system_property_get("ro.product.locale", loc) == 0) {
+                // check legacy split device locale
+                __system_property_get("ro.product.locale.language", lang);
+                __system_property_get("ro.product.locale.region", region);
+                sprintf(loc, "%s-%s", lang, region);
+            }
+        } else {
+            sprintf(loc, "%s-%s", lang, region);
+        }
+    }
     if (!strncmp(loc, "en-US", 5) || !strncmp(loc, "en-CA", 5) || !strncmp(loc, "en-AU", 5)) scene_msg(s, "h12 1", mono_ms());
     printf("ready %d %d\n", W, h); fflush(stdout);
     say("screen: %dx%d between a grip of %d and a band of %d, rotation %d", W, h, GRIP, band, rot);

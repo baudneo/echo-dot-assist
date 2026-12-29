@@ -314,3 +314,42 @@ void gfx_arc(struct gfx *g, float cx, float cy, float r, float t, float a0, floa
         }
     }
 }
+
+/* A whole ring of colours, written premultiplied with its own alpha for a TRANSLUCENT layer (the light along the edge
+ * of a round panel's glass, android.c) - unlike these other shapes, which write RGBX into an opaque one.  `n` colours
+ * (0xRRGGBB) laid round the circle of radius r, to the middle of a stroke t thick, over a layer cleared first.  row[0]
+ * is at six o'clock and the rest follow clockwise, which is how a ring's LEDs run from the talker's side; what a colour
+ * is worth is how lit that part of it is, so an unlit one leaves the layer clear and what shows under it - a word said,
+ * an app's own screen - is seen through it.  Between two of them the colour is interpolated, as the stretch of light
+ * between two LEDs is lit by both. */
+void gfx_ring(struct gfx *g, float cx, float cy, float r, float t, const uint32_t *row, int n)
+{
+    if (n <= 0 || r <= 0 || t <= 0) return;
+    const float TAU = 6.2831853f, DOWN = 1.5707963f;          /* six o'clock, in the screen's own angles */
+    float ht = t / 2, ro = r + ht, ri = r - ht, r2o = ro * ro, r2i = ri > 0 ? ri * ri : -1;
+    struct rect b = rect_and((struct rect){ (int)floorf(cx - ro) - 1, (int)floorf(cy - ro) - 1,
+                                            (int)ceilf(cx + ro) + 2, (int)ceilf(cy + ro) + 2 }, g->clip);
+    for (int y = b.y0; y < b.y1; y++) {
+        uint32_t *dst = g->px + (size_t)y * g->stride;
+        float py = y + 0.5f - cy;
+        for (int x = b.x0; x < b.x1; x++) {
+            float px = x + 0.5f - cx, dd = px * px + py * py; /* the ring's box, tested without a square root */
+            if (dd > r2o || (r2i >= 0 && dd < r2i)) continue;
+            float k = 0.5f - (fabsf(sqrtf(dd) - r) - ht);      /* full coverage across the stroke, an edge antialiased */
+            if (k <= 0) continue;
+            if (k > 1) k = 1;
+            float u = (atan2f(py, px) - DOWN) / TAU; u -= floorf(u);        /* from six o'clock, clockwise */
+            float fi = u * n, i0 = floorf(fi), f = fi - i0;
+            int i1 = (int)i0 % n, i2 = (i1 + 1) % n;          /* the two it lies between, wrapped at the ends */
+            uint32_t c0 = gfx_px(row[i1]), c1 = gfx_px(row[i2]);
+            float lr = (float)(c0 & 255) + ((float)(c1 & 255) - (float)(c0 & 255)) * f,
+                  lg = (float)((c0 >> 8) & 255) + ((float)((c1 >> 8) & 255) - (float)((c0 >> 8) & 255)) * f,
+                  lb = (float)((c0 >> 16) & 255) + ((float)((c1 >> 16) & 255) - (float)((c0 >> 16) & 255)) * f;
+            float lit = lr > lg ? lr : lg; if (lb > lit) lit = lb;          /* the brightest channel: how lit this is */
+            unsigned al = (unsigned)(lit * k);                /* its alpha, and its colour already lit by k, both */
+            if (!al) continue;                                /* nothing lights here: the layer stays clear */
+            dst[x] = al << 24 | (unsigned)(lb * k) << 16 | (unsigned)(lg * k) << 8 | (unsigned)(lr * k);
+        }
+    }
+}
+

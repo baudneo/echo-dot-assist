@@ -35,6 +35,11 @@
  *   lv <0..100>                    the talker's (listening) or the reply's (speaking) level
  *   mute <0|1>, dnd <0|1>, oobe <0|1>, name <text>, tz <POSIX TZ>, act <text>
  *   h12 <0|1>                      (the platform's: android.c from the locale)
+ *   rd <cx> <cy> <r>               (the platform's) a round panel: the centre of its glass and the radius content may
+ *                                  use, in this layer's coordinates; what falls outside it is under the mask that
+ *                                  shapes the glass, or under the light a round model shows along that edge.  Never
+ *                                  sent where the panel is rectangular, whose every row has the layer's full width
+ *                                  (scene.c safe_span / safe_box / safe_depth)
  *   ev <0..100>                    the Echo's volume, whenever it changes (the drawer's slider; the band shows the keys')
  *   timers <names>                 ringing timers ("" none);  peer <name>: the other side of a Drop In
  *   web <url>                      the settings page, for what to do where Music Assistant is not set up

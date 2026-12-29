@@ -11,6 +11,8 @@
  *              drawer (scene.h scene_words)
  *
  * Sizes are in units of the Echo Show 5's layer (960 x 470 with a 10-row band): U(x) scales them to the screen.
+ * A round panel (the platform's `rd`, scene.h) has its corners masked away: safe_span() and safe_box() say what is
+ * left of a row or a box there, and are the layer's own edges wherever the panel is rectangular.
  */
 #ifndef UI_UI_H
 #define UI_UI_H
@@ -155,6 +157,9 @@ struct words {
 struct scene {
     const struct ui_platform *p; void *ctx;
     int w, h, band; float u;
+    /* a round panel (the platform's "rd", scene.h): the centre of its glass and the radius content may use, in this
+       layer's coordinates.  rrad 0: rectangular, and every row has the layer's full width */
+    int rcx, rcy, rrad;
     struct item list[2][MAXITEMS]; int n[2], cur; int16_t idx[MAXID]; int full;
     struct rect clip;                          /* what emitted items are cut to (scroll areas) */
     struct ui_text_e text[NTEXT]; unsigned text_ver;
@@ -238,6 +243,16 @@ void hit_drag(struct scene *s, float x0, float y0, float x1, float y1, int act, 
 void hit_key(struct scene *s, float x0, float y0, float x1, float y1, int act, int arg, unsigned key);   /* a row: arg its place, key its item */
 unsigned ui_hash(const char *k);
 int  pressed(struct scene *s, int act, int arg);
+/* What a round panel leaves of what a view wants to draw (rd, scene.h; the layer's own edges on a rectangular one,
+   so a layout that goes by these is exactly what it was where the panel is square).  The span a box from row y0 to
+   row y1 has clear of the glass and of the light ring, both cut at the row of the two farther from the centre: */
+void safe_span(const struct scene *s, float y0, float y1, float *x0, float *x1);
+/* how far from the panel's centre a box half `hw` wide may be and still lie on the glass (half its height where the
+   panel is rectangular): for an element kept its own size, which a row's span would only narrow */
+float safe_depth(const struct scene *s, float hw);
+/* a box that hugs one of the layer's edges (a toast above its bottom, the face's bottom line): kept as it is where it
+   fits; else moved back from the edge it hugs, and only then narrowed about the centre, until all of it is clear */
+struct rect safe_box(const struct scene *s, struct rect r);
 void clip_push(struct scene *s, struct rect r, struct rect *saved);
 void clip_pop(struct scene *s, struct rect saved);
 void scroll_area(struct scene *s, struct rect r, struct scroller *sc, int axis, float content);

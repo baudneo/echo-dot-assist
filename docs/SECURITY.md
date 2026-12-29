@@ -41,6 +41,19 @@ Plain HTTP: an Echo has no certificate a browser accepts. So:
 - It never shows a secret (API key, Sendspin token, network keys).
 - A browser gets in only by a press of the Echo's action button while its login waits (or through another Echo of
   the same network it is approved on).
+- Before a login the Echo says who it is (`/api/hello`): name, note, model and the Echos of its network, never the
+  software version. A web page from anywhere else, open in your browser, gets only the name, the key and what else a
+  login takes, and cannot read the settings page's own files, which would give the build away; a page at a private
+  address or a `.local` name counts as one at home.
+  Not covered: a web site that makes its own name lead to the Echo's address (DNS rebinding) passes for the Echo's own
+  page: it reads what the login page does, and the page's files, so it can tell the build. A program on your network
+  can do both anyway. Either can also ask for a login; neither gets one without the press.
+- **A web site cannot ask for a login.** The Echo takes one only from its own page (under any name), from a page at a
+  private address or a name only a home network has (`.local`, `.lan`, `.internal`, `.home.arpa`, one without a dot), as
+  another Echo's is, and from programs, which are on your network. Until
+  2026-12-28 any web site open in a browser at home could ask: the ring showed the usual login, and a press let the
+  site in (GHSA-cwx7-fxfw-cr5f). The exception is DNS rebinding, above: such a site passes for the Echo's own page. So
+  press only when you asked for a login yourself.
 - **One thing waits for the button at a time, and a press is not turned from the wait it was armed for to
   another.** The same button lets a browser in, opens adb, accepts a plugin and (held for a second, not
   pressed) takes the note of a copied plugin off. Whatever waits for it was armed by one request, the ring shows
@@ -63,6 +76,12 @@ Plain HTTP: an Echo has no certificate a browser accepts. So:
     above: a press that comes late, or twice, finds nothing of his. While a phone's setup over Bluetooth waits for
     the button, the same; and a login that was already waiting when the phone's wait began is not approved by the
     press either: that press is the phone's, the login ends and its page asks again.
+  - *cannot* be approved by the press that ends a timer's or an alarm's ring or a call. That press is for what rang:
+    it lets no browser in and serves no other wait, a login that waited beside it ends, and its page asks again.
+    The login also ends when the ring or the call ends without a press, and a press in the 2 seconds after that
+    end lets nobody in either (what an approved browser asked for is served by it).
+    (Until 2026-12-26 the press approved the login and the ring went on: whoever knew when an alarm rings, or could
+    make the Echo ring, had a browser of his own let in by the press on the ring.)
   - *cannot* get the press that was on its way to another browser's login. Two browsers that are both not
     approved yet look alike to the Echo, so when a second one asks while the first one's login waits, the login is
     **contested**: the ring goes dark, the press approves nobody (it is an ordinary press), both pages say so, and
@@ -166,7 +185,7 @@ take at most 3 MB of the partition, and root checks the room before it writes.
 ## adb
 
 A root shell without authentication: the unlock turns adbd's key check off. Over Wi-Fi it is closed: adbd runs without
-its network listener and the firewall drops port 5555. The [ways to open it](GUIDE.md#adb-over-wi-fi) need an
+its network listener and the firewall drops port 5555. The [ways to open it](https://github.com/Gamer92000/echo-dot-assist/wiki/Advanced#adb-over-wi-fi) need an
 approved browser plus a press of the action button for that one request, a fresh challenge signed with your update key
 (a recorded exchange does not work twice), or `ADB_WIFI=1` in root's `hassmic.conf`.
 
@@ -407,6 +426,32 @@ someone else's native code on the Echo, so what holds it matters:
     Echo's own, first in INPUT (chain `hassmic_self`, the addresses read again every 5 s: for up to 5 s after a new
     lease a broadcast to a port of Amazon's or avahi's could still come back; until 2026-11-21 the first address of
     wlan0 only, so a second one's broadcast came back past it).
+  - `net.listen` (2026-12-08, issue #206): up to four TCP ports of its own in 28940-28999 that devices connect to.
+    hassmic listens and accepts (the plugin's seccomp filter has no `accept`; its user still owns no socket) and hands
+    each connection over, keeping no copy. Inbound only from private and link-local addresses that are not the
+    Echo's own, three times: the firewall's chain `hassmic_in`, jumped to for TCP as for UDP (a SYN from outside is
+    never answered); the listener's socket filter, inherited by each connection, where the kernel takes one (a PC's
+    Linux 7.3 refuses it on TCP without `CAP_NET_ADMIN`; the Echos' kernels are not known to, not tried there); and
+    hassmic's look at each connection's source before the plugin gets it (else closed). Ten connections a second.
+    What a connected device sends, the plugin reads, and what it chooses to send goes to that device: so beside
+    `request.audio` it asks for the second press, as every way to the network does.
+  - `net.ptp` (2026-12-08, issue #206: AirPlay 2's clock): PTP's own ports, UDP 319 and 320, as sockets root binds
+    and hassmic hands over. hassmic has no right to ports below 1024; root's plugin launcher binds one of those two
+    when hassmic asks (`PLUGRUN_PTP`: which of the two is all hassmic says, never a port), in hassmic's SELinux
+    context, and passes the socket; a hassmic taken over gets those two ports out of root and nothing more. Inbound only
+    from private and link-local sources, twice: the firewall jumps UDP 319:320 to `hassmic_in` and accepts only what
+    returns (no stock rule admits a port below 16384), and the socket's locked filter. The plugin sends only through
+    hassmic (`PTP_SEND`: its seccomp filter has no `sendto` with an address), out of those two sockets, to a device on
+    the network at its 319 or 320, twenty datagrams a second. One plugin at a time has the ports. Beside
+    `request.audio` the second press, as every way to the network.
+  - `net.announce` (2026-12-08): mDNS announcements (avahi's service files, which hassmic writes; one a plugin's
+    entry) of the types its manifest names, each on one of its own ports and on no other, with a name and TXT record
+    of its choosing (every character written as XML text: it cannot add a service of its own making to the file).
+    Never a type the Echo or Home Assistant announces or that would pass for one (`_esphomelib._tcp`,
+    `_home-assistant._tcp`, `_sendspin._tcp`, Music Assistant's `_mass._tcp`, Thread's, adb's and the rest: Home Assistant, Music Assistant and the
+    companion apps connect to, and sign in to, what they find). Not closed: a name of its choosing may say what it
+    likes ("Living room TV"), and a device that trusts names more than the owner does may connect to it; the card shows
+    what it announces now. Five at once, then one every ten seconds; gone when the plugin stops.
   - Proposals: what a search found goes to the plugin's card; only the owner's click writes it into its server
     row, and only a private or link-local address is taken. So a plugin cannot point its `net.server` at a server
     of its choosing, which is what keeps the server the owner's (3.3).
@@ -1111,4 +1156,6 @@ file (`keystore`). "Sign out" on the page removes the registration again.
 ## Factory reset
 
 From Home Assistant only over its encrypted link (once it set a key), from the settings page only from an approved
-browser, else by holding the button.
+browser, else by holding the button.  The setting "Factory reset by holding the action button" (issue #429) takes the
+last away, and with it Amazon's own at 21 seconds: root stops the services that carry it out.  That is against
+accidents, not against someone at the Echo who means it: USB and the unlock are still there.

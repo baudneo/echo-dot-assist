@@ -1,5 +1,7 @@
 /* The touchscreen (touch.h): protocol B, the finger that came first followed; p its slot (-1 none), lift: it went in
- * this report, waking: its touch woke the screen, none of that touch is a gesture.
+ * this report, waking: its touch woke the screen, none of that touch is a gesture.  A panel without ABS_MT_SLOT speaks
+ * protocol A (proto_a): one finger in slot 0, whose going and going-away BTN_TOUCH tells, its tracking id being worth
+ * nothing there (touch_read).
  *
  * rest: a finger lifted, the next only once none is down: a second finger left down is no touch of its own, unless it
  * is new in that report (born, by slot: a quick next tap) or came down well after the one followed and stayed where
@@ -30,6 +32,7 @@ void touch_reset(struct touch *t)
 {
     for (int k = 0; k < TOUCH_SLOTS; k++) t->id[k] = -1;
     t->p = -1; t->dropped = t->lift = t->waking = t->rest = t->born = t->later = 0;
+    t->key = t->was = 0;                                /* BTN_TOUCH: not known till the next report says it */
 }
 
 /* Which direct multitouch screen: the lowest event number, the same every boot (readdir has no order), and amazon_touch
@@ -66,7 +69,12 @@ int touch_open(struct touch *t, char *name, int n)
     if (d) closedir(d);
     if (t->fd >= 0) {
         int mono = CLOCK_MONOTONIC; ioctl(t->fd, EVIOCSCLOCKID, &mono);   /* the events' own times on our clock (mono_ms) */
-        struct input_absinfo sl; t->slot = !ioctl(t->fd, EVIOCGABS(ABS_MT_SLOT), &sl) ? sl.value : 0;
+        unsigned char ab[8] = { 0 };                                    /* does this driver have slots at all */
+        /* not by EVIOCGABS(ABS_MT_SLOT): a newer kernel errors an axis the driver has not, Fire OS 5.5's answers it with
+           zeroes (measured on the Spot), which would make that panel's protocol A look like protocol B */
+        t->proto_a = ioctl(t->fd, EVIOCGBIT(EV_ABS, sizeof ab), ab) >= 0 && !(ab[ABS_MT_SLOT / 8] >> (ABS_MT_SLOT % 8) & 1);
+        struct input_absinfo sl;                                        /* protocol A has no slots: its finger is slot 0's */
+        t->slot = !t->proto_a && !ioctl(t->fd, EVIOCGABS(ABS_MT_SLOT), &sl) ? sl.value : 0;
         if (t->slot < 0 || t->slot >= TOUCH_SLOTS) t->slot = -1;
     }
     touch_reset(t);
@@ -102,6 +110,15 @@ static int stayed(const struct touch *t, int k)
  * device has them now (EVIOCGMTSLOTS, the kernel's way back in step), else a lift would be lost and the next touch a move */
 static void touch_resync(struct touch *t)
 {
+    if (t->proto_a) {                                   /* protocol A has no slots for the kernel to read back, and the
+                                                           BTN_TOUCH that lifted the finger may be of the events lost:
+                                                           taken as lifted, so the next touch is one of its own and not
+                                                           this gesture going on forever (a finger still down ends a
+                                                           moment early, which is all there is to choose from) */
+        if (t->p == 0 && t->id[0] >= 0) { t->lift = 1; t->lx = t->x[0]; t->ly = t->y[0]; }
+        t->id[0] = -1; t->later &= ~1; t->key = t->was = 0;
+        return;
+    }
     struct input_absinfo a; struct { uint32_t code; int32_t v[TOUCH_SLOTS]; } q;
     static const unsigned codes[3] = { ABS_MT_TRACKING_ID, ABS_MT_POSITION_X, ABS_MT_POSITION_Y };
     int *dst[3] = { t->id, t->x, t->y }, was = t->p >= 0 ? t->id[t->p] : -1, old[TOUCH_SLOTS];
@@ -157,7 +174,9 @@ void touch_read(struct touch *t, struct scene *s)
                 if (ev[i].type != EV_SYN || ev[i].code != SYN_REPORT) continue;
                 t->dropped = 0; touch_resync(t);
             }
-            if (ev[i].type == EV_ABS) {
+            if (ev[i].type == EV_KEY && ev[i].code == BTN_TOUCH) t->key = !!ev[i].value;   /* a finger down or not: all
+                                                                                              protocol A says of it */
+            else if (ev[i].type == EV_ABS) {
                 int k = t->slot;
                 if (ev[i].code == ABS_MT_SLOT) t->slot = ev[i].value >= 0 && ev[i].value < TOUCH_SLOTS ? ev[i].value : -1;
                 else if (k < 0) continue;                        /* a slot past ours: not followed */
@@ -176,6 +195,21 @@ void touch_read(struct touch *t, struct scene *s)
                 long long at = ev[i].time.tv_sec * 1000LL + ev[i].time.tv_usec / 1000, nw = mono_ms();
                 if (at > nw || at < nw - 1000) at = nw;
                 int x, y;
+                if (t->proto_a) {                       /* the finger is BTN_TOUCH's: such a driver gives every touch the
+                                                           tracking id it gave the first and never takes it back (rook's
+                                                           mtk-tpd sends 0 in every report, its lift alone in one), so by
+                                                           the id alone the first lift would go unseen and the gesture
+                                                           never end -- every next touch a move of that one, no tap
+                                                           anywhere, the drawer following a finger nobody is touching */
+                    if (!t->key && t->id[0] >= 0) {     /* lifted: the followed one with it, where it was last seen */
+                        if (t->p == 0) { t->lift = 1; t->lx = t->x[0]; t->ly = t->y[0]; }
+                        t->id[0] = -1; t->later &= ~1;
+                    } else if (t->key && !t->was) {     /* down: a touch of its own, from where and when it landed */
+                        if (t->id[0] < 0) t->id[0] = 0;   /* (one that numbers its fingers has already said which) */
+                        t->born |= 1;
+                    }
+                    t->was = t->key;
+                }
                 for (int k = 0; k < TOUCH_SLOTS; k++) if (t->born >> k & 1) { t->x0[k] = t->x[k]; t->y0[k] = t->y[k]; t->t0[k] = at; }   /* (where, when) */
                 for (int k = 0; k < TOUCH_SLOTS; k++) if ((t->later >> k & 1) && !stayed(t, k)) t->later &= ~(1 << k);   /* moved once: for good
                                                                    (back where it landed, still the gesture's) */
