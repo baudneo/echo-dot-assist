@@ -137,7 +137,7 @@ struct drawer { float pos, t, grab, vy; long long ty; int pulling, from_app, go;
 /* a running timer: end on our clock (active), left in ms (paused) */
 struct wtimer { char name[64]; int total, active; long long end, left; };
 struct words {
-    int on, timers_on, hold_s;                  /* "wo": the settings */
+    int on, timers_on, hold_s, shorts;          /* "wo": the settings (shorts: short replies shown too) */
     char heard[1024], reply[1024]; int idle; long long idle_at;     /* "wh", "wr", "ws" */
     struct wtimer t[WTIMERS]; int nt; unsigned tl_seq;   /* "tl" */
     unsigned ver;                               /* what hassmic told changed */

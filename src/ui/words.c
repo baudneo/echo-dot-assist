@@ -60,8 +60,8 @@ int words_msg(struct scene *s, const char *cmd, const char *a)
 {
     struct words *w = &s->wd;
     if (eq(cmd, "wo")) {
-        int on = 0, t = 0, hold = 8;
-        if (sscanf(a, "%d %d %d", &on, &t, &hold) >= 2) { w->on = on; w->timers_on = t; w->hold_s = hold < 0 ? 0 : hold; }
+        int on = 0, t = 0, hold = 8, sh = 1;
+        if (sscanf(a, "%d %d %d %d", &on, &t, &hold, &sh) >= 2) { w->on = on; w->timers_on = t; w->hold_s = hold < 0 ? 0 : hold; w->shorts = sh; }
     } else if (eq(cmd, "wh")) snprintf(w->heard, sizeof w->heard, "%s", a);
     else if (eq(cmd, "wr")) snprintf(w->reply, sizeof w->reply, "%s", a);
     else if (eq(cmd, "ws")) { long long ago = atoll(a); w->idle = ago >= 0; w->idle_at = s->now - (ago > 0 ? ago : 0); }
@@ -94,10 +94,28 @@ static long long left_ms(const struct scene *s, const struct wtimer *t)
     return l < 0 ? 0 : l;
 }
 
+/* a short confirmation ("Done", "Turned on the kitchen lights"): heard, nothing to read, so with "Short replies on
+ * screen" off the words go as it comes (what was said showed while the Echo thought).  Six words at most, and no
+ * question (the Echo listens for the answer: seen is better) nor digit (a time, a temperature: an answer worth
+ * reading) */
+static int confirmation(const char *r)
+{
+    if (strstr(r, "\xEF\xBC\x9F") || strstr(r, "\xC2\xBF")) return 0;   /* (the full-width question mark, Spanish's opening one) */
+    int n = 0, in = 0;
+    for (const char *p = r; *p; p++) {
+        if (*p == '?' || (*p >= '0' && *p <= '9')) return 0;
+        int sp = *p == ' ' || *p == '\t' || *p == '\n';
+        if (!sp && !in) n++;
+        in = !sp;
+    }
+    return n > 0 && n <= 6;
+}
+
 static int what(const struct scene *s)
 {
     const struct words *w = &s->wd;
-    if (w->on && (w->heard[0] || w->reply[0]) && (!w->idle || !w->hold_s || s->now - w->idle_at < w->hold_s * 1000LL)) return W_WORDS;
+    if (w->on && (w->heard[0] || w->reply[0]) && (!w->idle || !w->hold_s || s->now - w->idle_at < w->hold_s * 1000LL)
+        && (w->shorts || !w->reply[0] || !confirmation(w->reply))) return W_WORDS;
     if (w->timers_on && s->timers[0]) return W_RING;
     if (w->timers_on && w->nt && !w->timers_hidden) return W_TIMERS;
     return W_NONE;

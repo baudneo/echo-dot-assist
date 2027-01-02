@@ -47,6 +47,7 @@ enum { SCREEN_WORDS_RUN, SCREEN_WORDS_HEARD, SCREEN_WORDS_REPLY, SCREEN_WORDS_ID
 void screen_words(int what, const char *text);
 int  screen_words_on(int set);
 int  screen_words_hold(int set);
+int  screen_words_short(int set);    /* "Short replies on screen": 0 shows a short confirmation not at all */
 int  screen_timers_on(int set);
 void screen_timers_changed(void);
 int  screen_keep_on(void);

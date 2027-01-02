@@ -4840,6 +4840,14 @@ Run in this order. Each step says what it proves.
       after `core_transcript`, and `stop_word` clears what it ended.  Checked on the PC: `ui_test` (fades, hold, the
       drawer, timers by the second, the pulse by alpha only, a reply too long, broken UTF-8, under ASan/UBSan),
       `tests/fake_screen_words.py`, `build/uishot`.  Open: the moved form not yet on an Echo.
+      Short replies on screen (2027-01-02, asked for on an Echo Spot: "show the reply as text when it
+      makes sense"): `screen_text_short`, on by default, told as the fourth number of `wo`.  Off, words.c's
+      `confirmation` keeps a reply of six words or fewer without "?" (nor the full-width or the Spanish opening one)
+      and without a digit off the screen: what was said showed while the Echo thought, the confirmation ends it.  A
+      question stays (the Echo listens for the answer), a number too (a time, a temperature).  Decided in the UI, so
+      hassmic tells every reply as before.  Checked: `ui_test` (off: a confirmation fades, an answer with a number, a
+      question, a longer reply stay; on: as before), `fake_screen_words.py` (the fourth number, the page's switch),
+      on an Echo Spot with PR #3's screen.
 - [~] Echo Show: clock when idle, and the screen's timeout (2026-11-11).  Asked for: the time across the whole screen
       where it went dark, the face as before until then.  A first form (the clock in place of the idle face at once)
       was not that.  Setting `screen_sleep_minutes` ("Screen sleeps after", 5, 0 never): the timeout in place of

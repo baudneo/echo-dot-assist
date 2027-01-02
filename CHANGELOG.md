@@ -2,6 +2,13 @@
 
 What changed for people using the Echo, newest first. Details and measurements are in [PLAN.md](PLAN.md).
 
+## 2027-01-02 — Short replies off the screen
+
+- **New setting "Short replies on screen"** (Screen page, on by default). Switched off, a short confirmation such as
+  "Done" or "Turned on the kitchen lights" is only heard, not shown; answers, questions, times and temperatures still
+  show. What you said shows while the Echo works on it, and goes when the confirmation comes. It applies with "Speech on
+  screen" on, on every Echo with a screen.
+
 ## 2026-12-28 — Settings page: a web site can no longer simply ask for a login
 
 - **Security: a web site open in a browser on your network could ask an Echo for a login.** The ring showed the usual login,

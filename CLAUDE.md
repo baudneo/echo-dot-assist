@@ -1952,7 +1952,8 @@ No model `#ifdef`s in shared code: new differences become a board field, a `devi
   gestures, commands), `tools/uishot.c` (`make build/uishot`: every view as PNG with the firmware's Roboto, FreeType),
   `HASSMIC_SCREEN` (a stand-in UI).
   Words and timers (`src/ui/words.c`, issue #104; settings `screen_text` "Speech on screen", `screen_text_seconds`
-  (8, 0 until the next request), `screen_timers`, all off, the page's Screen page, card "Words and timers"): what was
+  (8, 0 until the next request), `screen_text_short` (on; off: a reply of six words or fewer without "?" or a digit,
+  words.c `confirmation`, is not shown), `screen_timers`, all off, the page's Screen page, card "Words and timers"): what was
   said, the reply and the timers on a fourth layer of the UI process (`hassmic-words`, TRANSLUCENT, over the UI's and
   every window, under the band; hidden while the drawer is out), drawn only on a change (a timer: once a second), faded
   and pulsed by `SurfaceControl.setAlpha`; text by the platform (`p_text`, wrapped by `p_measure`).  hassmic's side in

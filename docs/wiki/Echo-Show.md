@@ -45,7 +45,7 @@ Assistant is on the **Music & Bluetooth** page). Its cards:
 | (first card, no title) | **Home app**, **Music on the screen while it plays**, **Light band** |
 | **When idle** | **Screen sleeps after**, **Clock when idle**, and the two motion switches |
 | **Brightness** (on the Echo Show 8 2nd gen: **Brightness and colour**) | **Adaptive brightness**, **Screen brightness**, **Adaptive brightness adjustment**, and **Adaptive colour** where there is one |
-| **Words and timers** | **Speech on screen**, **Speech stays for**, **Timers on screen** |
+| **Words and timers** | **Speech on screen**, **Speech stays for**, **Short replies on screen**, **Timers on screen** |
 
 ## The face
 
@@ -211,6 +211,10 @@ screen.
   (8 seconds by default, up to 120; 0 keeps them until the next request or a ringing timer), then fade. The next
   request takes them away at once.
 - With Wyoming only your words show: Wyoming does not pass on the reply's text.
+- **Short replies on screen** (on by default): off, a short confirmation such as "Done" or "Turned on the kitchen
+  lights" is only heard. What you said shows while the Echo works on it and goes when the confirmation comes. Six words
+  or fewer without a question mark or a number count as short, so a question, a time or a temperature stays on the
+  screen.
 - Off by default, so what people say shows only where someone wants it to.
 
 ### Timers on screen

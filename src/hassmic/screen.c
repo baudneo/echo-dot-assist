@@ -112,7 +112,7 @@ struct app { char pkg[96], label[64]; int sys; };
 static struct app apps[64], apps_new[64]; static int napps, napps_new;
 /* Words and timers over the screen (screen_words, the UI's words.c): the settings (wo), what was said and the reply with
  * whether the satellite is idle again and since when (wh, wr, ws); the timers are the core's, read with its state */
-static int words_on, words_hold = 8, timers_show;               /* (lock) */
+static int words_on, words_hold = 8, words_short = 1, timers_show;   /* (lock) */
 /* The idle screen (screen.h): the screen saver and its timeout, told to the UI with the words' settings (ck, at
  * wo_gen); the timeout read by ring_band.c too.  5 min: stock's screen_off_timeout_standard, what the Echo did before */
 static int clock_big, sleep_min = 5;                            /* (lock) */
@@ -306,6 +306,7 @@ static int setting(int *v, int set, int lo, int hi)
 }
 int screen_words_on(int set) { return setting(&words_on, set, 0, 1); }
 int screen_words_hold(int set) { return setting(&words_hold, set, 0, 120); }
+int screen_words_short(int set) { return setting(&words_short, set, 0, 1); }
 int screen_timers_on(int set) { return setting(&timers_show, set, 0, 1); }
 int screen_clock(int set) { return setting(&clock_big, set, 0, 1); }
 int screen_sleep_min(int set) { return setting(&sleep_min, set, 0, 120); }
@@ -918,7 +919,7 @@ static void *writer(void *arg)
             if (artn && (img = malloc(artn))) { memcpy(img, art, artn); imgn = artn; }
             send_img = 1; art_sent = art_gen;
         }
-        if (wo_sent != wo_gen) { put(&o, "wo %d %d %d", words_on, timers_show, words_hold); put(&o, "ck %d %d", clock_big, sleep_min); mo_sent = mo_gen - 1; wo_sent = wo_gen; }
+        if (wo_sent != wo_gen) { put(&o, "wo %d %d %d %d", words_on, timers_show, words_hold, words_short); put(&o, "ck %d %d", clock_big, sleep_min); mo_sent = mo_gen - 1; wo_sent = wo_gen; }
         if (mo_sent != mo_gen) { put(&o, "mo %d %d %d", moving, motion_keep, motion_wake); mo_sent = mo_gen; }
         if (words_sent != words_gen) {                          /* (in this order: the UI takes ws as the end of a change) */
             put(&o, "wh %s", heard); put(&o, "wr %s", reply); put(&o, "ws %lld", w_idle ? now - w_idle_at : -1LL);

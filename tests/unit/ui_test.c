@@ -1353,6 +1353,14 @@ int main(int argc, char **argv)
         /* what hassmic tells is checked: records that do not parse are left out, the rest kept */
         msg("tl 3\tgarbage\t1000 60 1\t5000 x 1 Bad"); assert(S->wd.nt == 1 && S->wd.t[0].total == 60 && !S->wd.t[0].name[0]);
         msg("tl 0"); WSTEP(700); assert(S->wd.nt == 0 && k == 0);
+        /* "Short replies on screen" off: what was said shows while the Echo works, a short confirmation takes it away;
+         * an answer with a number, a question, a longer reply stay */
+        FRESH(); msg("wo 1 0 8 0"); msg("wh Licht an"); msg("ws -1"); WSTEP(300); assert(k == 1);
+        msg("wr Erledigt, das Licht ist an"); WSTEP(700); assert(k == 0);   /* (faded) */
+        msg("wh Wie warm ist es"); msg("wr Es sind 21 Grad"); WSTEP(300); assert(k == 1);
+        msg("wh Licht aus"); msg("wr Welches Licht meinst du?"); WSTEP(300); assert(k == 1);
+        msg("wh Wetter"); msg("wr Morgen wird es sonnig und am Nachmittag etwas windig"); WSTEP(300); assert(k == 1);
+        msg("wo 1 0 8 1"); msg("wh Licht an"); msg("wr Erledigt"); WSTEP(300); assert(k == 1);   /* on: shown, as before */
         /* touches over our own screen: the layer's, nothing under it gets them; a tap takes the words away */
         FRESH(); msg("wo 1 1 8"); msg("wh Licht an"); msg("wr Erledigt"); msg("ws -1"); WSTEP(300); assert(k == 1);
         { long long poke = S->face.poke_at; nsent = 0; tap(W / 2, H / 2);      /* on the eyes, under the words */
