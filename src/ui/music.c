@@ -23,7 +23,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define RAIL    92
+#define RAIL    92                      /* one column of the rail's tabs: a round panel stands two of them (rail_lay) */
 #define HDR     70
 #define ROW     64
 #define PAGE    60
@@ -208,6 +208,135 @@ int music_page_as_opened(const struct scene *s) { return s->m.tab == T_NOW && !s
 
 /* ---------------------------------------------------------------- drawing helpers */
 
+/* A round panel (the Spot: the platform's rd, scene.h) masks its corners away and lights its edge, so a column of tabs
+ * down the left edge stands in what a person can neither see nor touch there.  Its rail becomes two columns about the
+ * middle of the glass instead, and every view lays its content after the rail as laid out (rail_w) -- which on a Show,
+ * where no rd comes, is exactly U(RAIL) as it always was. */
+#define RAIL_HW   U(28)                 /* half a tab's pill, and the half tile the columns keep clear of the mask */
+#define RAIL_TOP  U(16)                 /* these rows about a tile's centre have to be on the glass: the pill above the */
+#define RAIL_BOT  U(36)                 /* icon and the word under it (rail_tile draws a tab within them) */
+
+/* The two columns a round panel has room for and the pitch their tiles take: x[] is a column's centre, n[] how many
+ * tiles it holds -- the outer one the fewer, since it is the one the circle cuts in.  Of the pitches tried from the
+ * roomiest down, the first that keeps every tile of both columns clear of the mask and inside twice the rail's width
+ * wins; when none does the smallest stands, with the columns as far in as the glass asks (rail() then moves a tile
+ * further in still, so no tab is drawn where no finger can reach it). */
+static void rail_lay(const struct scene *s, int ntot, float x[2], int n[2], float *p)
+{
+    const float pad = U(8);
+    n[0] = ntot / 2; n[1] = ntot - n[0];
+    for (float pp = U(124); ; pp -= U(8)) {
+        int last = pp <= U(60);
+        for (int c = 0; c < 2; c++) {
+            float y0 = (float)s->rcy - (n[c] - 1) * pp / 2 - RAIL_TOP;
+            float y1 = (float)s->rcy + (n[c] - 1) * pp / 2 + RAIL_BOT;
+            float sx0, sx1; safe_span(s, y0, y1, &sx0, &sx1);
+            x[c] = fmaxf(c ? x[0] + 2 * RAIL_HW + U(12) : 0, sx0 + RAIL_HW + pad);
+        }
+        if (x[1] + RAIL_HW <= U(2 * RAIL) - pad || last) { *p = last ? U(60) : pp; return; }
+    }
+}
+
+/* The rail's width as laid out: what every view of these pages lays its content after */
+static float rail_w(const struct scene *s)
+{
+    if (!s->rrad) return U(RAIL);
+    float x[2], p; int n[2];
+    rail_lay(s, ntabs(s) + 1, x, n, &p);                     /* the tabs and the face's button */
+    return fmaxf(U(RAIL), x[1] + RAIL_HW + U(6));
+}
+
+/* The first row a page can put its header at.  A round panel masks its top corners away: where its content starts (just
+ * past the rail) nothing shows above this line, so a header there would be seen half a word and never touched -- on a
+ * Show it begins at the very top, as ever. */
+static float hdr_top(const struct scene *s)
+{
+    if (!s->rrad) return 0;
+    float dx = (float)s->rcx - rail_w(s);
+    if (dx >= s->rrad) return 0;
+    return fmaxf(0.0f, (float)s->rcy - sqrtf((float)s->rrad * s->rrad - dx * dx));
+}
+
+/* The row under a page's header, where its list begins */
+static float hdr_bot(const struct scene *s) { return hdr_top(s) + U(HDR); }
+
+/* What these rows leave of the page's width to stand on: from the rail's edge to where a round panel's glass ends them --
+ * its own edges on a Show.  What stands further out than this shows only partly, and no finger reaches it. */
+static void span_at(const struct scene *s, float y0, float y1, float *x0, float *x1)
+{
+    *x0 = rail_w(s); *x1 = (float)s->w;
+    if (!s->rrad) return;
+    float sx0, sx1;
+    safe_span(s, y0, y1, &sx0, &sx1);
+    *x0 = fmaxf(*x0, sx0); *x1 = fminf(*x1, sx1);
+    if (*x1 < *x0) *x1 = *x0;
+}
+
+/* What the header's band leaves to stand on: from the rail's edge to where the glass ends at its rows -- the layer's own
+ * edges where the panel is rectangular (the buttons these pages put at the right end are otherwise masked away). */
+static void hdr_span(const struct scene *s, float *x0, float *x1)
+{
+    span_at(s, hdr_top(s), hdr_top(s) + U(HDR), x0, x1);
+}
+
+/* A tab of the rail: its pill, its icon and the word under it, about (cx, cy).  labw is how wide that word may be: on a
+ * round panel no wider than what the glass leaves at the rows it stands in, or its end is cut away. */
+static void rail_tile(struct scene *s, int id, float cx, float cy, const char *label, float labw, int ic, int on, int act, int arg)
+{
+    int p = pressed(s, act, arg);
+    if (on || p) rrect(s, id, cx - U(28), cy - U(16), cx + U(28), cy + U(16), U(16), on ? 0x123D4F : SURF2, 255);
+    icon(s, id + 1, ic, cx, cy, U(12), on ? ACCENT : DIM, on ? 0x123D4F : p ? SURF2 : 0x0B0D10);
+    if (label && label[0]) text(s, id + 9, label, U(14), on, labw, cx, cy + U(22), 1, on ? FG : DIM, 255);
+}
+
+/* A tile's place to touch: as wide as its column has room for, and no further out than the glass at its own rows -- on a
+ * round panel the mask takes what stands past it, and a finger cannot reach where the eye cannot see. */
+static void rail_hit(struct scene *s, float cx, float cy, float dx, float pitch, int act, int arg)
+{
+    float sx0 = 0, sx1 = (float)s->w;
+    if (s->rrad) safe_span(s, cy - pitch / 2, cy + pitch / 2, &sx0, &sx1);
+    hit(s, fmaxf(cx - dx, sx0), cy - pitch / 2, fminf(cx + dx, sx1), cy + pitch / 2, act, arg);
+}
+
+static void rail(struct scene *s)
+{
+    int n = ntabs(s);
+    float rw = rail_w(s), h = s->h;
+    fill(s, I_RAIL, (struct rect){ 0, 0, (int)rw, s->h }, 0x0B0D10);
+
+    if (!s->rrad) {                                         /* a Show: one column down the left edge, as ever */
+        float th = (h - U(76)) / n;
+        round_button(s, I_RAIL + 1, rw / 2, U(38), U(24), IC_FACE, BG, DIM, A_M_HOME, 0);
+        for (int i = 0; i < n; i++) {
+            float y = U(76) + i * th, cy = y + th / 2 - U(9);
+            int on = s->m.tab == i;
+            rail_tile(s, I_RAIL + 10 + 10 * i, rw / 2, cy, tabs[i].label, rw - U(6), tabs[i].icon, on, A_M_TAB, i);
+            hit(s, 0, y, rw, y + th, A_M_TAB, i);
+        }
+        return;
+    }
+
+    /* Two columns centred on the glass: the face's button and the first tabs in the outer one, the rest in the inner.
+     * A tile whose rows the circle still cuts into slides towards its centre, so that every one of them shows whole. */
+    float x[2], p; int nc[2];
+    rail_lay(s, n + 1, x, nc, &p);
+    for (int i = 0; i < n + 1; i++) {
+        int c = i >= nc[0];                                 /* the outer column first: it is the tighter one */
+        int j = i - (c ? nc[0] : 0);                        /* its place within that column, both centred on the glass */
+        float cy = (float)s->rcy + (j - (nc[c] - 1) / 2.0f) * p;
+        float sx0, sx1, cx = x[c];
+        safe_span(s, cy - RAIL_TOP, cy + RAIL_BOT, &sx0, &sx1);
+        cx = clampf(cx, sx0 + RAIL_HW + U(4), sx1 - RAIL_HW - U(4));
+        float labw = fminf(U(96), 2.0f * (fminf(cx - sx0, sx1 - cx) - U(2)));   /* the word under it ends with the glass */
+        int t = i - 1;                                        /* the tabs follow the face's button, down the outer column
+                                                                 and on into the inner (t is none of it for item 0) */
+        if (i == 0) rail_tile(s, I_RAIL + 1, cx, cy, NULL, labw, IC_FACE, 0, A_M_HOME, 0);
+        else rail_tile(s, I_RAIL + 10 + 10 * t, cx, cy, tabs[t].label, labw, tabs[t].icon, s->m.tab == t, A_M_TAB, t);
+        rail_hit(s, cx, cy, fminf(RAIL_HW + U(8), c ? rw - cx : (x[1] - x[0]) / 2),   /* up to the next column, not into */
+                 p, i == 0 ? A_M_HOME : A_M_TAB, i == 0 ? 0 : t);                     /* it, and no further out either  */
+    }
+}
+
 /* a cover, or the kind's own icon where there is none (yet) */
 static void cover(struct scene *s, int id, const char *key, char kind, float x, float y, float a, float rad)
 {
@@ -222,29 +351,15 @@ static void cover(struct scene *s, int id, const char *key, char kind, float x, 
 
 static void header(struct scene *s, const char *title, const char *sub, int back)
 {
-    float x0 = U(RAIL), x = x0 + U(28);
+    float ty = hdr_top(s), hx0, hx1;
+    hdr_span(s, &hx0, &hx1);                                /* on the glass, and where these pages' buttons can end */
+    float x = hx0 + U(28);
     if (back) {
-        round_button(s, I_HEAD, x0 + U(40), U(HDR) / 2, U(22), IC_BACK, BG, FG, A_M_BACK, 0);
-        x = x0 + U(72);
+        round_button(s, I_HEAD, hx0 + U(40), ty + U(HDR) / 2, U(22), IC_BACK, BG, FG, A_M_BACK, 0);
+        x = hx0 + U(72);
     }
-    text(s, I_HEAD + 10, title, U(26), 1, s->w - x - U(260), x, sub && sub[0] ? U(10) : U(20), 0, FG, 255);
-    if (sub && sub[0]) text(s, I_HEAD + 11, sub, U(16), 0, s->w - x - U(260), x, U(42), 0, DIM, 255);
-}
-
-static void rail(struct scene *s)
-{
-    int n = ntabs(s);
-    float rw = U(RAIL), h = s->h, th = (h - U(76)) / n;
-    fill(s, I_RAIL, (struct rect){ 0, 0, (int)rw, s->h }, 0x0B0D10);
-    round_button(s, I_RAIL + 1, rw / 2, U(38), U(24), IC_FACE, BG, DIM, A_M_HOME, 0);
-    for (int i = 0; i < n; i++) {
-        float y = U(76) + i * th, cy = y + th / 2 - U(9);
-        int on = s->m.tab == i, p = pressed(s, A_M_TAB, i);
-        if (on || p) rrect(s, I_RAIL + 10 + 10 * i, rw / 2 - U(28), cy - U(16), rw / 2 + U(28), cy + U(16), U(16), on ? 0x123D4F : SURF2, 255);
-        icon(s, I_RAIL + 11 + 10 * i, tabs[i].icon, rw / 2, cy, U(12), on ? ACCENT : DIM, on ? 0x123D4F : p ? SURF2 : 0x0B0D10);
-        text(s, I_RAIL + 19 + 10 * i, tabs[i].label, U(14), on, rw - U(6), rw / 2, cy + U(22), 1, on ? FG : DIM, 255);
-        hit(s, 0, y, rw, y + th, A_M_TAB, i);
-    }
+    text(s, I_HEAD + 10, title, U(26), 1, hx1 - x - U(260), x, ty + (sub && sub[0] ? U(10) : U(20)), 0, FG, 255);
+    if (sub && sub[0]) text(s, I_HEAD + 11, sub, U(16), 0, hx1 - x - U(260), x, ty + U(42), 0, DIM, 255);
 }
 
 /* words on up to max lines of maxw, cut at words (a word longer than a line: where it fits); the y under the last */
@@ -274,7 +389,7 @@ static float wrapped(struct scene *s, int id, const char *p, float px, float max
 /* where Music Assistant's API is not there: what to do about it */
 static void setup_card(struct scene *s, float y0)
 {
-    float x0 = U(RAIL) + U(40), w = s->w - x0 - U(40), y = y0 + U(30);
+    float x0 = rail_w(s) + U(40), w = s->w - x0 - U(40), y = y0 + U(30);
     const char *t, *b; char buf[300];
     switch (s->m.ma) {
     case 1: t = "Connecting to Music Assistant"; b = s->m.ma_text[0] ? s->m.ma_text : "One moment."; break;
@@ -299,7 +414,7 @@ static int group_vol(const struct mplayer *ld);
 static void now_playing(struct scene *s, long long *due)
 {
     struct music *m = &s->m;
-    float x0 = U(RAIL), h = s->h, w = s->w, pad = U(34);
+    float x0 = rail_w(s), h = s->h, w = s->w, pad = U(34);
     uint32_t tint = s->art.px ? gfx_mix(0x000000, s->art_avg, 0.42f) : 0x0E1013;
     grad(s, I_NOW, (struct rect){ (int)x0, 0, s->w, s->h }, tint, 0x000000);
     float A = fminf(h - 2 * pad, (w - x0) * 0.42f), ax = x0 + pad, ay = (h - A) / 2;
@@ -308,6 +423,10 @@ static void now_playing(struct scene *s, long long *due)
         icon(s, I_NOW + 2, IC_NOTE, ax + A / 2, ay + A / 2, A * 0.2f, 0x3A3F47, 0x1C1F25);
     }
     float rx = ax + A + pad, rw = w - rx - pad, y = ay + U(4);
+    float gx0, gx1;                                            /* on a round panel this column's right end would else run
+                                                                  under the mask: this is what its rows leave it */
+    span_at(s, ay - U(6), ay + A + U(6), &gx0, &gx1);
+    rw = fminf(rw, gx1 - rx);
     int playing = s->music && (s->title[0] || s->mstate);
     /* where it plays: the group, a tap away from the speakers */
     char where[160];
@@ -494,48 +613,54 @@ static void queue_view(struct scene *s)
     char sub[64] = "";
     if (m->q_known && m->q_items > 0) snprintf(sub, sizeof sub, "%d %s", m->q_items, m->q_items == 1 ? "track" : "tracks");
     header(s, "Queue", sub, 0);
-    if (!up(s)) { setup_card(s, U(HDR)); return; }
-    float bx = s->w - U(28);
-    button(s, I_HEAD + 20, bx - U(110), U(14), bx, U(56), "Clear", -1, SURF2, FG, A_M_QCLEAR, 0);
-    button(s, I_HEAD + 30, bx - U(250), U(14), bx - U(122), U(56), "Shuffle", IC_SHUFFLE, m->q_shuffle ? 0x123D4F : SURF2,
+    if (!up(s)) { setup_card(s, hdr_bot(s)); return; }
+    float hy0 = hdr_top(s), hx0, hx1;                         /* where this band of the page lies on the glass */
+    hdr_span(s, &hx0, &hx1);
+    float bx = hx1 - U(28);                                   /* their right edge, where a finger can still reach it */
+    button(s, I_HEAD + 20, bx - U(110), hy0 + U(14), bx, hy0 + U(56), "Clear", -1, SURF2, FG, A_M_QCLEAR, 0);
+    button(s, I_HEAD + 30, bx - U(250), hy0 + U(14), bx - U(122), hy0 + U(56), "Shuffle", IC_SHUFFLE, m->q_shuffle ? 0x123D4F : SURF2,
            m->q_shuffle ? ACCENT : FG, A_M_SHUFFLE, 1);
-    list_view(s, &m->queue, (struct rect){ (int)U(RAIL), (int)U(HDR), s->w, s->h }, A_M_QITEM, 0, 0);
+    list_view(s, &m->queue, (struct rect){ (int)rail_w(s), (int)hdr_bot(s), s->w, s->h }, A_M_QITEM, 0, 0);
 }
 
 static void library_view(struct scene *s)
 {
     struct music *m = &s->m;
-    if (!up(s)) { header(s, "Library", NULL, 0); setup_card(s, U(HDR)); return; }
+    if (!up(s)) { header(s, "Library", NULL, 0); setup_card(s, hdr_bot(s)); return; }
     if (!m->depth) cat_open(s, m->cat);
     if (!m->depth) return;
     struct mlist *l = m->stack[m->depth - 1];
     if (m->depth == 1 && !l->arg[0]) {                          /* the categories, as chips along the top */
-        struct rect cr = { (int)U(RAIL), 0, s->w, (int)U(HDR) }, saved;
+        float ty = hdr_top(s), hx0, hx1;
+        hdr_span(s, &hx0, &hx1);
+        struct rect cr = { (int)hx0, (int)ty, (int)hx1, (int)hdr_bot(s) }, saved;
         clip_push(s, cr, &saved);
-        float x = U(RAIL) + U(24) - m->cats.pos, total = 0;
+        float x = hx0 + U(24) - m->cats.pos, total = 0;
         for (int i = 0; i < NCATS; i++) {
             float tw = (float)text_width(s, cats[i].label, U(18), 1, U(200)) + U(36);
             int on = m->cat == i, p = pressed(s, A_M_CAT, i);
-            rrect(s, I_HEAD + 30 + 4 * i, x, U(16), x + tw, U(56), U(20), on ? FG : p ? 0x3A3F47 : SURF2, 255);
-            text(s, I_HEAD + 31 + 4 * i, cats[i].label, U(18), 1, U(200), x + tw / 2, U(25), 1, on ? 0x0B0C0F : FG, 255);
-            hit(s, x, U(10), x + tw, U(62), A_M_CAT, i);
+            rrect(s, I_HEAD + 30 + 4 * i, x, ty + U(16), x + tw, ty + U(56), U(20), on ? FG : p ? 0x3A3F47 : SURF2, 255);
+            text(s, I_HEAD + 31 + 4 * i, cats[i].label, U(18), 1, U(200), x + tw / 2, ty + U(25), 1, on ? 0x0B0C0F : FG, 255);
+            hit(s, x, ty + U(10), x + tw, ty + U(62), A_M_CAT, i);
             x += tw + U(10); total += tw + U(10);
         }
         scroll_area(s, cr, &m->cats, 0, total + U(48));
         clip_pop(s, saved);
-        list_view(s, l, (struct rect){ (int)U(RAIL), (int)U(HDR), s->w, s->h }, A_M_ITEM, 0, 0);
+        list_view(s, l, (struct rect){ (int)rail_w(s), (int)hdr_bot(s), s->w, s->h }, A_M_ITEM, 0, 0);
     } else {
         header(s, m->depth > 1 ? m->stack[m->depth - 2]->title : "Library", NULL, 1);   /* where it came from (a search: the
                                                                                              * library); its own name is below */
-        list_view(s, l, (struct rect){ (int)U(RAIL), (int)U(HDR), s->w, s->h }, A_M_ITEM, 0, 1);
+        list_view(s, l, (struct rect){ (int)rail_w(s), (int)hdr_bot(s), s->w, s->h }, A_M_ITEM, 0, 1);
     }
 }
 
 static void search_view(struct scene *s)
 {
     struct music *m = &s->m;
-    if (!up(s)) { header(s, "Search", NULL, 0); setup_card(s, U(HDR)); return; }
-    float x0 = U(RAIL) + U(24), x1 = s->w - U(24), fy0 = U(12), fy1 = U(58);
+    if (!up(s)) { header(s, "Search", NULL, 0); setup_card(s, hdr_bot(s)); return; }
+    float ty = hdr_top(s), hx0, hx1;
+    hdr_span(s, &hx0, &hx1);                                /* the field where the glass leaves room for it to be typed in */
+    float x0 = hx0 + U(24), x1 = hx1 - U(24), fy0 = ty + U(12), fy1 = ty + U(58);
     rrect(s, I_HEAD, x0, fy0, x1, fy1, (fy1 - fy0) / 2, m->kb ? 0x2A2E35 : SURF2, 255);
     if (m->kb) stroke(s, I_HEAD + 1, x0, fy0, x1, fy1, (fy1 - fy0) / 2, U(2), ACCENT, 255);
     icon(s, I_HEAD + 2, IC_SEARCH, x0 + U(26), (fy0 + fy1) / 2, U(11), DIM, SURF2);
@@ -545,14 +670,18 @@ static void search_view(struct scene *s)
     if (m->kb && (s->now / 530) % 2 == 0) rrect(s, I_HEAD + 9, tx + qw + U(2), fy0 + U(11), tx + qw + U(4), fy1 - U(11), 0, ACCENT, 255);
     hit(s, x0, fy0, x1 - U(50), fy1, A_M_FIELD, 0);
     if (m->query[0]) round_button(s, I_HEAD + 12, x1 - U(26), (fy0 + fy1) / 2, U(18), IC_CLOSE, BG, DIM, A_M_CLEARQ, 0);
-    float kb_h = m->kb ? fminf(U(232), s->h * 0.52f) : 0;
-    struct rect res = { (int)U(RAIL), (int)U(HDR), s->w, (int)(s->h - kb_h) };
+    /* The keyboard's rows stand up from where a round panel still leaves room for them, ending a key deep inside the
+     * glass: its bottom row would otherwise be masked away and the ones above it too narrow for their ten keys. */
+    float kb_lo = s->rrad ? fminf((float)s->h, (float)s->rcy + s->rrad - U(70)) : (float)s->h;
+    float kb_h = !m->kb ? 0 : s->rrad ? fminf(4 * U(84), fmaxf(0.0f, kb_lo - hdr_bot(s) - U(40)))
+                                      : fminf(U(232), s->h * 0.52f);
+    struct rect res = { (int)rail_w(s), (int)hdr_bot(s), s->w, (int)(kb_lo - kb_h) };
     if (m->query_sent && (m->search.n || m->search.loading || m->search.done || m->search.failed)) results_view(s, &m->search, res);   /* (its error too) */
     else if (!m->kb || res.y1 - res.y0 > U(80))
         text(s, I_LIST, !m->query[0] ? "Search Music Assistant and everything it is linked to." : strlen(m->query) < 2 ? "A letter more"
              : "Searching…", U(18), 0,
-             s->w - U(RAIL) - U(60), U(RAIL) + (s->w - U(RAIL)) / 2, U(HDR) + U(40), 1, DIM, 255);
-    if (m->kb) keyboard(s, I_KB, (struct rect){ (int)U(RAIL), (int)(s->h - kb_h), s->w, s->h }, m->kb_shift, m->kb_sym, A_M_KEY);
+             s->w - rail_w(s) - U(60), rail_w(s) + (s->w - rail_w(s)) / 2, hdr_bot(s) + U(40), 1, DIM, 255);
+    if (m->kb) keyboard(s, I_KB, (struct rect){ (int)rail_w(s), (int)(kb_lo - kb_h), s->w, (int)kb_lo }, m->kb_shift, m->kb_sym, A_M_KEY);
 }
 
 /* ---------------------------------------------------------------- speakers */
@@ -607,10 +736,12 @@ static void speakers_view(struct scene *s)
         else snprintf(sub, sizeof sub, "Tap a speaker to play on it with this Echo");
     }
     header(s, "Speakers", sub, 0);
-    if (!up(s)) { setup_card(s, U(HDR)); return; }
-    if (me && ld && ld != me) button(s, I_HEAD + 20, s->w - U(140), U(14), s->w - U(28), U(56), "Leave", -1, SURF2, FG, A_M_LEAVE, 0);
-    struct rect r = { (int)U(RAIL), (int)U(HDR), s->w, s->h }, saved;
-    float x0 = U(RAIL) + U(28), x1 = s->w - U(28), rh = U(76);
+    if (!up(s)) { setup_card(s, hdr_bot(s)); return; }
+    float hx0, hx1;                                            /* the header's band on the glass: where its button ends */
+    hdr_span(s, &hx0, &hx1);
+    if (me && ld && ld != me) button(s, I_HEAD + 20, hx1 - U(140), hdr_top(s) + U(14), hx1 - U(28), hdr_top(s) + U(56), "Leave", -1, SURF2, FG, A_M_LEAVE, 0);
+    struct rect r = { (int)rail_w(s), (int)hdr_bot(s), s->w, s->h }, saved;
+    float x0 = rail_w(s) + U(28), x1 = s->w - U(28), rh = U(76);
     int nmem = 0; for (int i = 0; i < m->npl; i++) if (member(s, &m->pl[i])) nmem++;
     float gh = nmem > 1 && ld && (strchr(ld->flags, 'v') || ld->gvol >= 0) ? U(64) : 0;
     clip_push(s, r, &saved);
@@ -691,7 +822,7 @@ static int party_qr(struct scene *s, int side)
 static void party_view(struct scene *s, long long *due)
 {
     struct music *m = &s->m;
-    float x0 = U(RAIL), pad = U(28), w = s->w - x0, h = s->h;
+    float x0 = rail_w(s), pad = U(28), w = s->w - x0, h = s->h;
     int side = (int)fminf(h - 2 * pad, w * 0.56f);
     int swap = m->party_burn && (s->now / PARTY_BURN_MS) % 2;  /* (code and words change sides every 10 min) */
     if (m->party_burn) { long long t = (s->now / PARTY_BURN_MS + 1) * PARTY_BURN_MS; if (!*due || t < *due) *due = t; }
@@ -728,7 +859,7 @@ void music_view(struct scene *s, float dt, int *moving, long long *due)
 {
     struct music *m = &s->m;
     (void)dt;
-    fill(s, ID_MUSIC + 99, (struct rect){ (int)U(RAIL), 0, s->w, s->h }, BG);
+    fill(s, ID_MUSIC + 99, (struct rect){ (int)rail_w(s), 0, s->w, s->h }, BG);
     if (m->tab == T_PARTY && !music_party_shown(s)) m->tab = T_NOW;   /* (guest access gone: Playing) */
     switch (m->tab) {
     case T_QUEUE: queue_view(s); break;
@@ -1039,7 +1170,7 @@ void music_msg(struct scene *s, const char *cmd, const char *a)
             else if (l->n <= m->q_index && !l->done) { list_ask(s, l, l->n); return; }
             else {
                 m->q_goto = 0;
-                float mx = fmaxf(0, l->n * U(ROW) + U(16) - (s->h - U(HDR)));   /* (as list_view has it: the last frame's */
+                float mx = fmaxf(0, l->n * U(ROW) + U(16) - (s->h - hdr_bot(s)));   /* (as list_view has it: the last frame's */
                 if (l->n) l->sc.pos = fminf(fmaxf(0, (fminf(m->q_index, l->n) - 2) * U(ROW)), mx);   /* max, of fewer rows, */
                 l->sc.max = mx;                                 /* not to spring back from, nor past the end) */
             }

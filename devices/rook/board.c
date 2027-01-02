@@ -32,6 +32,7 @@ const struct board board = {
     .model = "Echo Spot (rook)",
     .project = "hassmic.echo-spot",
     .product = "Echo Spot (hassmic)",
+    .backlight = 1,
     .round_px = 480,                                               /* the Spot's glass is a circle in a square panel */
     .cold_slack_ms = 2500,                                         /* slplay, 2026-11-20: 2.5 s to play the first 0.47 s after boot */
     .default_name = "Echo Spot",                                   /* + MAC: "Echo Spot 5695c4"; slug = the project's model */

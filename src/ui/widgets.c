@@ -210,18 +210,41 @@ void slider(struct scene *s, int id, float x0, float x1, float y, float v, uint3
 
 float slider_value(struct scene *s, float x0, float x1) { return clampf((s->x - x0) / (x1 - x0), 0, 1); }
 
-/* QWERTY on four rows; the symbols' page instead of letters.  Keys a tenth of the width */
+/* The span one row of the keyboard may take at these rows: the page's whole width where the panel is rectangular; on a
+ * round one only what the glass leaves there, less the gap so that no key's edge catches the mask. */
+static void kb_span(const struct scene *s, struct rect r, float y, float kh, float g, float *a, float *b)
+{
+    *a = (float)r.x0; *b = (float)r.x1;
+    if (!s->rrad) return;
+    float sx0, sx1;
+    safe_span(s, y + g, y + kh - g, &sx0, &sx1);
+    *a = fmaxf(*a, sx0 + U(6)); *b = fminf(*b, sx1 - U(6));
+    if (*b <= *a) { *a = sx0 + U(6); *b = fmaxf(*a, sx1 - U(6)); }   /* the page's width is clean off the glass */
+}
+
+/* QWERTY on four rows; the symbols' page instead of letters.  Keys a tenth of the width.
+ *
+ * A round panel (the Spot, scene.h rd) masks its corners away and what it leaves of a row narrows towards them, so a
+ * keyboard that spans the panel's width loses its outer keys in the mask exactly where a thumb wants them.  There every
+ * row keeps to the chord the glass leaves at its own rows instead: the same QWERTY, fanning in towards the middle as it
+ * goes down, each key whole and under a finger.  The rows are capped at a key's height and stand up from the bottom of
+ * r, which is where the page puts them while there is still room for them (search_view).  Where the panel is rectangular
+ * every row has the layer's width and this is the keyboard as it always was. */
 void keyboard(struct scene *s, int id, struct rect r, int shift, int sym, int act)
 {
     static const char *letters[3] = { "qwertyuiop", "asdfghjkl", "zxcvbnm" };
     static const char *symbols[3] = { "1234567890", "-/:;()&@\"", ".,?!'#+" };
     const char *const *rows = sym ? symbols : letters;
-    float W = (float)(r.x1 - r.x0), H = (float)(r.y1 - r.y0), kw = W / 10, kh = H / 4, g = U(3);
+    float H = (float)(r.y1 - r.y0), kh = H / 4, g = U(3);
+    if (s->rrad) kh = fminf(kh, U(84));                       /* a key's own height is enough: the rest is room above */
+    float ky = s->rrad ? (float)r.y1 - 4 * kh : r.y0;         /* round: the rows stand up from where the glass allows */
     fill(s, id, r, 0x0B0C0F);
     int n = 1;
     for (int row = 0; row < 3; row++) {
         int len = (int)strlen(rows[row]);
-        float x = r.x0 + (W - len * kw) / 2, y = r.y0 + row * kh;
+        float y = ky + row * kh, a, b;
+        kb_span(s, r, y, kh, g, &a, &b);
+        float kw = (b - a) / 10, x = a + (10 - len) * kw / 2;
         for (int i = 0; i < len; i++, n += 2) {
             char c = rows[row][i]; char lab[2] = { (char)(shift && !sym && c >= 'a' && c <= 'z' ? c - 32 : c), 0 };
             float k0 = x + i * kw;
@@ -231,23 +254,27 @@ void keyboard(struct scene *s, int id, struct rect r, int shift, int sym, int ac
             hit(s, k0, y, k0 + kw, y + kh, act, (unsigned char)lab[0]);
         }
     }
-    float y3 = r.y0 + 2 * kh, y4 = r.y0 + 3 * kh;
+    float y3 = ky + 2 * kh, y4 = ky + 3 * kh;
+    float a3, b3, a4, b4;
+    kb_span(s, r, y3, kh, g, &a3, &b3);
+    kb_span(s, r, y4, kh, g, &a4, &b4);
+    float kw3 = (b3 - a3) / 10, kw4 = (b4 - a4) / 10;
     /* shift (letters only) and backspace beside the third row */
     if (!sym) {
         int on = pressed(s, act, K_SHIFT);
-        rrect(s, id + 200, r.x0 + g, y3 + g, r.x0 + 1.4f * kw - g, y3 + kh - g, U(7), shift ? FG : on ? 0x4A505A : 0x3A3F47, 255);
-        icon(s, id + 201, IC_SHIFT, r.x0 + 0.7f * kw, y3 + kh / 2, kh * 0.22f, shift ? 0x0B0C0F : FG, shift ? FG : 0x3A3F47);
-        hit(s, r.x0, y3, r.x0 + 1.4f * kw, y3 + kh, act, K_SHIFT);
+        rrect(s, id + 200, a3 + g, y3 + g, a3 + 1.4f * kw3 - g, y3 + kh - g, U(7), shift ? FG : on ? 0x4A505A : 0x3A3F47, 255);
+        icon(s, id + 201, IC_SHIFT, a3 + 0.7f * kw3, y3 + kh / 2, kh * 0.22f, shift ? 0x0B0C0F : FG, shift ? FG : 0x3A3F47);
+        hit(s, a3, y3, a3 + 1.4f * kw3, y3 + kh, act, K_SHIFT);
     }
     { int on = pressed(s, act, K_BACKSPACE);
-      rrect(s, id + 210, r.x1 - 1.4f * kw + g, y3 + g, r.x1 - g, y3 + kh - g, U(7), on ? 0x4A505A : 0x3A3F47, 255);
-      icon(s, id + 211, IC_BACKSPACE, r.x1 - 0.7f * kw, y3 + kh / 2, kh * 0.22f, FG, on ? 0x4A505A : 0x3A3F47);
-      hit(s, r.x1 - 1.4f * kw, y3, r.x1, y3 + kh, act, K_BACKSPACE); }
+      rrect(s, id + 210, b3 - 1.4f * kw3 + g, y3 + g, b3 - g, y3 + kh - g, U(7), on ? 0x4A505A : 0x3A3F47, 255);
+      icon(s, id + 211, IC_BACKSPACE, b3 - 0.7f * kw3, y3 + kh / 2, kh * 0.22f, FG, on ? 0x4A505A : 0x3A3F47);
+      hit(s, b3 - 1.4f * kw3, y3, b3, y3 + kh, act, K_BACKSPACE); }
     /* ?123 / ABC, space, done */
     struct { int k; float a, b; const char *l; } bot[3] = {
         { K_SYM, 0, 1.6f, sym ? "ABC" : "?123" }, { K_SPACE, 1.6f, 7.8f, "space" }, { K_DONE, 7.8f, 10, "Done" } };
     for (int i = 0; i < 3; i++) {
-        float k0 = r.x0 + bot[i].a * kw, k1 = r.x0 + bot[i].b * kw; int on = pressed(s, act, bot[i].k);
+        float k0 = a4 + bot[i].a * kw4, k1 = a4 + bot[i].b * kw4; int on = pressed(s, act, bot[i].k);
         uint32_t bg = bot[i].k == K_DONE ? (on ? 0x1E8FBF : ACCENT) : on ? 0x4A505A : bot[i].k == K_SPACE ? 0x2A2E35 : 0x3A3F47;
         rrect(s, id + 220 + 2 * i, k0 + g, y4 + g, k1 - g, y4 + kh - g, U(7), bg, 255);
         text(s, id + 221 + 2 * i, bot[i].l, kh * 0.36f, bot[i].k == K_DONE, k1 - k0, (k0 + k1) / 2, y4 + kh * 0.31f, 1,

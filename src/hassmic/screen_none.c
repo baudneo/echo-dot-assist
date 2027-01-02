@@ -23,6 +23,7 @@ int  screen_music_page(int set) { (void)set; return 0; }
 void screen_words(int what, const char *text) { (void)what; (void)text; }
 int  screen_words_on(int set) { (void)set; return -1; }
 int  screen_words_hold(int set) { (void)set; return -1; }
+int  screen_words_short(int set) { (void)set; return -1; }
 int  screen_timers_on(int set) { (void)set; return -1; }
 void screen_timers_changed(void) {}
 int  screen_keep_on(void) { return 0; }

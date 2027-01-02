@@ -107,8 +107,10 @@ async def request(e, ha, heard, reply):
 async def main(e):
     ha = await home_assistant(e); cli = ha.cli
     check(await until(lambda: last("wo ") is not None, 8), f"the UI is told the settings: {last('wo ')}")
-    check(last("wo ") == "wo 0 0 8" and e.pv("screen_text") == 0 and e.pv("screen_timers") == 0 and e.pv("screen_text_seconds") == 8,
-          f"off by default, 8 s: {last('wo ')}, page {e.pv('screen_text')} {e.pv('screen_timers')} {e.pv('screen_text_seconds')}")
+    check(last("wo ") == "wo 0 0 8 1" and e.pv("screen_text") == 0 and e.pv("screen_timers") == 0 and e.pv("screen_text_seconds") == 8
+          and e.pv("screen_text_short") == 1,
+          f"off by default, 8 s, short replies shown: {last('wo ')}, page {e.pv('screen_text')} {e.pv('screen_timers')} "
+          f"{e.pv('screen_text_seconds')} {e.pv('screen_text_short')}")
 
     # off: what was said never reaches the UI
     await request(e, ha, "my secret words", "my secret reply")
@@ -116,7 +118,7 @@ async def main(e):
     check(not any("secret" in l for l in lines()), "off: neither the transcript nor the reply goes to the UI")
 
     e.page.set(screen_text="on", screen_timers="on", screen_text_seconds=5)
-    check(await until(lambda: last("wo ") == "wo 1 1 5", 5), f"switched on from the page: {last('wo ')}")
+    check(await until(lambda: last("wo ") == "wo 1 1 5 1", 5), f"switched on from the page: {last('wo ')}")
     n = len(lines())
     await request(e, ha, "turn on the light", "Done, the light is on")
     ok = await until(lambda: last("ws ", since(n)) not in (None, "ws -1"), 5)
@@ -184,11 +186,17 @@ async def main(e):
     with open(fifo, "wb") as q: q.write(b"timer stop\n")
     check(await until(lambda: last("timers ") == "timers ", 5), f"the UI's Stop stops it: {last('timers ')}")
 
+    # short replies off: told as the fourth (the UI decides which replies are short, words.c)
+    e.page.set(screen_text_short="off")
+    check(await until(lambda: last("wo ") == "wo 1 1 5 0", 5), f"short replies off: {last('wo ')}")
+    e.page.set(screen_text_short="on")
+    check(await until(lambda: last("wo ") == "wo 1 1 5 1", 5), f"and on again: {last('wo ')}")
+
     # off again: what showed goes
     await request(e, ha, "what time is it", "It is noon")
     check(await until(lambda: last("wr ") == "wr It is noon", 5), f"shown: {last('wr ')}")
     e.page.set(screen_text="off")
-    check(await until(lambda: last("wo ") == "wo 0 1 5" and last("wh ") == "wh " and last("wr ") == "wr ", 5),
+    check(await until(lambda: last("wo ") == "wo 0 1 5 1" and last("wh ") == "wh " and last("wr ") == "wr ", 5),
           f"switched off: told, the words cleared: {last('wo ')}, {last('wh ')}, {last('wr ')}")
 
     # the screen saver: "Screen sleeps after" and "Clock when idle", told as "ck"; the clock on and our own screen in

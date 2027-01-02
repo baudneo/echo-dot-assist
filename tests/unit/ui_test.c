@@ -16,6 +16,9 @@
  *     album, the action sheet, the keyboard's search, the speakers' group and volumes (a swipe across a slider is not
  *     the slider's, a tap on it is), the queue asked again in place, the setup card without the API
  *   - the messages to hassmic: play/pause/next/seek/volume, mplay, mq, mg, mv, Drop In, timer stop, vol, dnd
+ *   - a round panel (the platform's rd): the face's captions and clock, its music bar, the drawer's rows, the music
+ *     pages' rail and keyboard and the words' own layer land on the glass rather than under its mask or the ring drawn at
+ *     its edge; no rd is sent on a rectangular Show, where every one of these is exactly where it was
  * and how long frames take (on the PC: the Echo Show's A53 is roughly 10x slower).
  *   ui_test [dir]     also writes the frames named as PPM into dir
  */
@@ -107,16 +110,18 @@ static int front_last(void) { int f = -1; for (int i = 0; i < nsent; i++) if (!s
 static double secs(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec / 1e9; }
 static int frames, drawn_px; static double t_inc, t_full, worst;
 
-static void ppm(const char *name, const uint32_t *px)
+static void ppm_wh(const char *name, const uint32_t *px, int w, int h)  /* a layer of another size (the Spot's square) */
 {
     if (!shots) return;
     char path[512]; snprintf(path, sizeof path, "%s/ui_%s.ppm", shots, name);
     FILE *f = fopen(path, "wb");
     if (!f) return;
-    fprintf(f, "P6\n%d %d\n255\n", W, H);
-    for (int i = 0; i < W * H; i++) { unsigned char c[3] = { px[i] & 255, px[i] >> 8 & 255, px[i] >> 16 & 255 }; fwrite(c, 1, 3, f); }
+    fprintf(f, "P6\n%d %d\n255\n", w, h);
+    for (int i = 0; i < w * h; i++) { unsigned char c[3] = { px[i] & 255, px[i] >> 8 & 255, px[i] >> 16 & 255 }; fwrite(c, 1, 3, f); }
     fclose(f);
 }
+
+static void ppm(const char *name, const uint32_t *px) { ppm_wh(name, px, W, H); }
 
 /* the images asked for, given as the colour of their key: at the size asked (as the device's decoder gives them, drawn
  * without scaling), or every other one at 64 px (scaled) */
@@ -227,6 +232,156 @@ static int image_at(const struct ui_image *im, int *x, int *y)
         if (it->kind == K_IMG && it->ref == im) { *x = (int)it->f[0]; *y = (int)it->f[1]; return 0; }
     }
     return -1;
+}
+
+/* A round panel (the platform's rd, scene.h): what the face and the drawer lay near an edge must fall on the glass, not
+ * under its mask or the ring.  Every phase above runs on a rectangular Show's layer, where no rd is ever sent; here the
+ * same views are driven on a square one as an Echo Spot has, and the elements that go by safe_span / safe_box /
+ * safe_depth are looked at where they land. */
+#define RW 470                                  /* a square layer, of this harness's own height so its buffers serve */
+static double g_cx = RW / 2.0, g_cy = RW / 2.0; /* the glass of the round scene in hand: the Spot's sits elsewhere */
+static double g_r = RW / 2.0 - 24;              /* (a scene_new of its own moves it, as a real panel's rd does) */
+#define RCX g_cx                                /* the glass inscribed in it; rd gives the content what is inside the */
+#define RCY g_cy                                /* ring a round model lights there */
+#define RSAFE g_r
+
+static void rpre(int ms)                        /* time on, the display list built (no dirty-rectangle check here) */
+{
+    long long end = now + ms; int next;
+    while (now < end) {
+        scene_prepare(S, now, &next);
+        long long step = next < 0 ? end - now : next;
+        if (step < 1) step = 1;
+        now += step < end - now ? step : end - now;
+    }
+    deliver();                                  /* images asked for: what draws them has its box in the next list */
+    scene_prepare(S, now, &next);
+}
+
+static int rcorners(const char *what, int id)  /* of this id in the frame last built: every corner on the glass; how
+                                                many there were, so a check that found nothing says so */
+{
+    int n = 0;
+    for (int i = 0; i < S->n[S->cur]; i++) {
+        const struct item *it = &S->list[S->cur][i];
+        if (it->id != id) continue;
+        n++;
+        for (int c = 0; c < 4; c++) {
+            float x = (c & 1 ? it->box.x1 : it->box.x0) - RCX, y = (c & 2 ? it->box.y1 : it->box.y0) - RCY;
+            if (hypotf(x, y) > RSAFE + 1.5f) {
+                fprintf(stderr, "round panel: %s (id %d) at %d,%d-%d,%d falls off the glass: its corner %d,%d is %.0f"
+                        " from the centre, %.0f allowed\n", what, id, it->box.x0, it->box.y0, it->box.x1, it->box.y1,
+                        (int)(x + RCX), (int)(y + RCY), hypotf(x, y), RSAFE);
+                exit(1);
+            }
+        }
+    }
+    return n;
+}
+static int rcorners_to(const char *what, int from, int to)
+{
+    int n = 0;
+    for (int id = from; id <= to; id++) n += rcorners(what, id);
+    return n;
+}
+
+/* And the places a touch does something (arg < 0: every one of this act): what is drawn on the glass but cannot be
+ * touched there is only half laid out -- these are where a finger lands. */
+static int rhits(const char *what, int act, int arg)
+{
+    int n = 0;
+    for (int i = 0; i < S->nhits; i++) {
+        if (S->hits[i].act != act || (arg >= 0 && S->hits[i].arg != arg)) continue;
+        const struct rect *r = &S->hits[i].r; n++;
+        int xs[2] = { r->x0, r->x1 - 1 }, ys[2] = { r->y0, r->y1 - 1 };
+        for (int a = 0; a < 2; a++) for (int b = 0; b < 2; b++)
+            if (hypot((double)xs[a] - RCX, (double)ys[b] - RCY) > RSAFE + 1.5) {
+                fprintf(stderr, "round panel: %s (act %d arg %d) at %d,%d-%d,%d is off the glass: its corner %d,%d is"
+                        " %.0f from the centre, %.0f allowed\n", what, act, S->hits[i].arg, r->x0, r->y0, r->x1, r->y1,
+                        xs[a], ys[b], hypot((double)xs[a] - RCX, (double)ys[b] - RCY), RSAFE);
+                exit(1);
+            }
+    }
+    if (!n) { fprintf(stderr, "round panel: %s was not laid out at all\n", what); exit(1); }
+    return n;
+}
+
+static void rtap(int x, int y)                   /* a touch on one of these scenes: the time on, the list built anew (the
+                                                    dirty-rectangle check above compares whole buffers, so it belongs to
+                                                    the Show's layers only -- as rpull above knows) */
+{
+    scene_touch(S, TOUCH_DOWN, x, y, now); now += 60; scene_touch(S, TOUCH_UP, x, y, now); rpre(60);
+}
+
+static void rpull(void)                         /* the drawer, pulled open from the top edge */
+{
+    int next;
+    scene_touch(S, TOUCH_DOWN, RCX, 2, now);
+    for (int i = 1; i <= 12; i++) { now += 16; scene_touch(S, TOUCH_MOVE, RCX, 2 + 300 * i / 12, now); scene_prepare(S, now, &next); }
+    scene_touch(S, TOUCH_UP, RCX, 300, now); rpre(700);
+}
+
+/* The words' layer (words.c) is drawn outside the display list, so its pixels are what says whether it lies on a round
+ * panel's glass: nothing but its own shade may stand past the circle - that part of the layer the mask hides anyway -
+ * and enough of it has to be drawn for the check to mean anything. */
+#define SHADEPX 0xBF000000u                                   /* words.c's shade over the whole layer, premultiplied */
+static void wontheglass(const char *what, const uint32_t *px, int w, int h, long *lit_px)
+{
+    long off = 0, lit = 0; int fx = w, lx = -1;
+    for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+        uint32_t p = px[y * w + x];
+        if (p == SHADEPX) continue;                           /* of the bare shade nothing shows under the mask */
+        lit++;
+        if (x < fx) fx = x;
+        if (x > lx) lx = x;
+        if (hypot((double)x - g_cx, (double)y - g_cy) > g_r) off++;
+    }
+    if (off) {
+        fprintf(stderr, "round panel: %s is off the glass: %ld of its %ld px stand past r %.0f about %.0f,%.0f\n",
+                what, off, lit, g_r, g_cx, g_cy);
+        exit(1);
+    }
+    if (lit < 2000) { fprintf(stderr, "round panel: %s drew only %ld px\n", what, lit); exit(1); }
+    *lit_px = lit;
+    if (fx >= 0 && fabs((fx + lx) / 2.0 - g_cx) > 0.1 * g_r) {   /* it grows from the middle of the glass outwards */
+        fprintf(stderr, "round panel: %s is not about the middle of the glass: it spans %d..%d, whose middle is %.0f\n",
+                what, fx, lx, (fx + lx) / 2.0);
+        exit(1);
+    }
+}
+
+/* gfx_ring - the light a round panel shows along the edge of its glass: a row of colours laid round the circle, clockwise
+ * from six o'clock, every pixel's alpha its own brightness so that what is not lit stays clear and an app under it is
+ * seen.  Drawn into a buffer of its own, on the PC where the pixels can be looked at (android.c has no such room). */
+static int ring_near(int a, int b) { return abs(a - b) <= 4; }   /* (the pixel grid cannot land exactly on a colour's middle) */
+static void ring_check(void)
+{
+    enum { N = 100 }; static uint32_t buf[N * N];
+    const uint32_t WAS = 0x11223344u;                 /* what was in the layer before, where nothing must be painted */
+    for (int i = 0; i < N * N; i++) buf[i] = WAS;
+    uint32_t col[4] = { 0xFF0000, 0x00FF00, 0x0000FF, 0xFFFF00 };      /* six, nine, twelve and three o'clock */
+    struct gfx g = { buf, N, N, N, { 0, 0, N, N } };
+    gfx_ring(&g, 50, 50, 40, 8, col, 4);
+    struct { int x, y; int r, gc, b, a; const char *what; } at[] = {
+        { 50, 90, 255, 0, 0, 255, "six o'clock" }, { 9, 50, 0, 255, 0, 255, "nine o'clock" },
+        { 50, 9, 0, 0, 255, 255, "twelve o'clock" }, { 90, 50, 255, 255, 0, 255, "three o'clock" } };
+    for (unsigned i = 0; i < sizeof at / sizeof *at; i++) {           /* each premultiplied: brightness in its alpha too */
+        uint32_t got = buf[at[i].y * N + at[i].x];
+        if (!ring_near((int)(got & 255), at[i].r) || !ring_near((int)(got >> 8 & 255), at[i].gc) ||
+            !ring_near((int)(got >> 16 & 255), at[i].b) || !ring_near((int)(got >> 24), at[i].a)) {
+            fprintf(stderr, "ring: %s is %08X, wanted %02X%02X%02X%02X premultiplied\n", at[i].what, got,
+                    at[i].a, at[i].b, at[i].gc, at[i].r);
+            exit(1);
+        }
+    }
+    assert(buf[50 * N + 50] == WAS);                                  /* the middle of the glass shows through */
+
+    for (int i = 0; i < N * N; i++) buf[i] = WAS;
+    uint32_t dim[4] = { 0x400000, 0, 0, 0 };                          /* one part lit faintly: the rest must stay clear */
+    gfx_ring(&g, 50, 50, 40, 8, dim, 4);
+    uint32_t lit = buf[90 * N + 50];
+    assert(ring_near((int)(lit >> 24), 64) && ring_near((int)(lit & 255), 64));   /* colour and alpha both scaled by its light */
+    assert(buf[50 * N + 90] == WAS && buf[50 * N + 9] == WAS);        /* unlit: not painted black over what is under it */
 }
 
 int main(int argc, char **argv)
@@ -1198,6 +1353,14 @@ int main(int argc, char **argv)
         /* what hassmic tells is checked: records that do not parse are left out, the rest kept */
         msg("tl 3\tgarbage\t1000 60 1\t5000 x 1 Bad"); assert(S->wd.nt == 1 && S->wd.t[0].total == 60 && !S->wd.t[0].name[0]);
         msg("tl 0"); WSTEP(700); assert(S->wd.nt == 0 && k == 0);
+        /* "Short replies on screen" off: what was said shows while the Echo works, a short confirmation takes it away;
+         * an answer with a number, a question, a longer reply stay */
+        FRESH(); msg("wo 1 0 8 0"); msg("wh Licht an"); msg("ws -1"); WSTEP(300); assert(k == 1);
+        msg("wr Erledigt, das Licht ist an"); WSTEP(700); assert(k == 0);   /* (faded) */
+        msg("wh Wie warm ist es"); msg("wr Es sind 21 Grad"); WSTEP(300); assert(k == 1);
+        msg("wh Licht aus"); msg("wr Welches Licht meinst du?"); WSTEP(300); assert(k == 1);
+        msg("wh Wetter"); msg("wr Morgen wird es sonnig und am Nachmittag etwas windig"); WSTEP(300); assert(k == 1);
+        msg("wo 1 0 8 1"); msg("wh Licht an"); msg("wr Erledigt"); WSTEP(300); assert(k == 1);   /* on: shown, as before */
         /* touches over our own screen: the layer's, nothing under it gets them; a tap takes the words away */
         FRESH(); msg("wo 1 1 8"); msg("wh Licht an"); msg("wr Erledigt"); msg("ws -1"); WSTEP(300); assert(k == 1);
         { long long poke = S->face.poke_at; nsent = 0; tap(W / 2, H / 2);      /* on the eyes, under the words */
@@ -1366,6 +1529,130 @@ int main(int argc, char **argv)
       msg("mpage 2"); msg("mt Song\tArtist\tAlbum"); msg("mp 1 0 200000 1000"); run(300); scene_top(S, UI_HOME_PKG, now); run(300);
       S->m.tab = 2; msg("mp 0 0 200000 1000"); run(6000);
       assert(nlaunched == nl + 1 && S->view == V_MUSIC && !S->mp_auto && S->own_asked && !S->mp_app[0]); }
+
+    ring_check();                                               /* the light a round panel shows along its edge (gfx.c) */
+    /* a round panel: the same views on an Echo Spot's square layer, with rd as its platform sends it.  What fell under
+       the mask before this pass - the caption along the bottom, the clock at the top, the music bar, the drawer's rows
+       - is checked where it lands now.  (The words and the music pages are the next: they still go by the panel's box) */
+    scene_free(S);
+    S = scene_new(RW, RW, 0, &plat, NULL, now);
+    scene_top(S, UI_HOME_PKG, now);
+    msg("name Echo Spot fdd222"); msg("home -"); msg("ev 40"); msg("rd 235 235 211");
+    rpre(400);
+    assert(rcorners("the face's clock", ID_FACE + 20));         /* each checked where it is drawn, not silently past */
+    msg("mute 1"); rpre(400);
+    assert(rcorners("the mute caption", ID_FACE + 10) && rcorners("the face's clock", ID_FACE + 20));
+    msg("mute 0");
+    msg("p+ wait"); rpre(400);                                 /* a plugin's install: the longest of these captions */
+    assert(rcorners("the plugin caption", ID_FACE + 10));
+    msg("p- wait"); rpre(200);
+    msg("mt Song\tArtist\tAlbum"); msg("mp 1 0 200000 1000"); rpre(600);
+    assert(rcorners_to("the face's music bar", ID_FACE + 30, ID_FACE + 38) >= 4);
+    assert(rcorners("the face's clock", ID_FACE + 20));
+    msg("mp 0 0 0 0"); msg("mt \t\t");
+    msg("ck 1 1"); rpre(62000); assert(S->saver_on);            /* the screen saver: the time as large as the glass takes */
+    assert(rcorners_to("the saver's clock and date", ID_FACE + 40, ID_FACE + 41) == 2);
+    msg("ck 0 5"); rpre(200);
+    rpull(); assert(S->dr.pos > 0.9f);                          /* the drawer over it all */
+    assert(rcorners_to("the drawer's buttons", ID_DRAWER + 10, ID_DRAWER + 59) >= 10);
+    assert(rcorners_to("the drawer's card", ID_DRAWER + 60, ID_DRAWER + 67) >= 1);
+    assert(rcorners_to("the drawer's volume", ID_DRAWER + 70, ID_DRAWER + 75) >= 2);
+    assert(rcorners("the drawer's handle", ID_DRAWER + 90));
+
+    /* The Spot's own numbers on the pages this satellite is for: its glass is 480 px across a square panel, a 10-row band
+     * of it lights along the edge and the drawer's grip takes 16 rows above the layer (devices/rook/board.c), so rd sits
+     * off-centre and content has 230 to work with.  Neither the eye nor the finger reaches past that circle, which is why
+     * these pages lay their rail in two columns about its centre and their keyboard row by row: every tile, word, button
+     * and key is looked at where it lands, drawn and touchable alike.  What a list carries past the circle is allowed --
+     * those rows scroll into it. */
+#define SPOT_W 480
+#define SPOT_H 454                                  /* the layer between a grip of 16 and a band of 10 rows */
+    scene_free(S);
+    S = scene_new(SPOT_W, SPOT_H, 10, &plat, NULL, now);
+    scene_top(S, UI_HOME_PKG, now);
+    g_cx = 240; g_cy = 224; g_r = 230;
+    /* the pages' own ids, as music.c takes them out of its range (its I_RAIL, I_HEAD and I_KB: a rail tile's are its base
+     * plus ten to each tab, a header's run to the next block below) */
+    const int m_rail = ID_MUSIC, m_head = ID_MUSIC + 100, m_head_end = ID_MUSIC + 299, m_kb = ID_MUSIC + 5800;
+    msg("name Echo Spot"); msg("home @music"); msg("rd 240 224 230"); rpre(800);
+    assert(S->view == V_MUSIC && S->rrad == 230);
+    msg("ma up Music Assistant"); rpre(600);
+    assert(S->m.tab == 0);                                        /* Playing, as it opens */
+    /* the rail: two columns of tiles about the middle of the glass, where a Show stands them down its left edge */
+    assert(rcorners_to("the music rail", m_rail + 2, m_rail + 69) >= 6);
+    rhits("the way back to the face", A_M_HOME, 0);
+    for (int t = 0; t < 5; t++) rhits("a tab of the music rail", A_M_TAB, t);   /* (and where else a tab is reached: now
+                                                                                   playing's "where it plays" line stands
+                                                                                   on the glass too) */
+    /* one page after another, on the tabs' own places: what each puts at its ends is where the mask would take it */
+    { int x, y; hit_mid(A_M_TAB, 1, &x, &y); rtap(x, y); rpre(400); }   /* Queue */
+    assert(S->m.tab == 1);
+    rhits("clearing the queue", A_M_QCLEAR, 0);
+    rhits("shuffling the queue", A_M_SHUFFLE, -1);
+    assert(rcorners_to("the queue header buttons", m_head, m_head_end) >= 3);
+    { int x, y; hit_mid(A_M_TAB, 2, &x, &y); rtap(x, y); rpre(600); }   /* Library: its categories along the top */
+    assert(S->m.tab == 2 && S->m.depth == 1);
+    rhits("the library's categories", A_M_CAT, -1);          /* those the band shows just now: they scroll along it, as
+                                                                every list here does, so only what is asked for stands
+                                                                on the glass -- but never a part of a touchable chip */
+    { int x, y; hit_mid(A_M_TAB, 3, &x, &y); rtap(x, y); rpre(400); }   /* Search */
+    assert(S->m.tab == 3);
+    rhits("the search field", A_M_FIELD, 0);
+    { int x, y; hit_mid(A_M_FIELD, 0, &x, &y); rtap(x, y); rpre(400); } /* the keyboard up */
+    assert(S->m.kb);
+    assert(rcorners_to("the search keyboard", m_kb + 1, m_kb + 239) >= 40);
+    rhits("a key of the keyboard", A_M_KEY, -1);                   /* every one of them, rows fanning in as they go down */
+    { int x, y; hit_mid(A_M_KEY, 'q', &x, &y); rtap(x, y); rpre(200); }   /* and one still where it is drawn: typed */
+    assert(strstr(S->m.query, "q"));
+
+    /* The words and the timers on that glass (words.c).  Their layer is its own, drawn outside the display list, so its
+       pixels are what says where they land: nothing but the layer's shade may stand past the circle however much there is
+       to say - the block grows from the middle of the glass outwards, every line as wide as the chord its own rows leave
+       - with all of a short reply still there to be read and a ringing one's Stop under a finger.  A Show lays this out by
+       the panel's box, which is what the pass above checks pixel for pixel. */
+    {
+        static uint32_t wb[SPOT_W * SPOT_H];
+        struct gfx wg = { wb, SPOT_W, SPOT_H, SPOT_W, { 0, 0, SPOT_W, SPOT_H } };
+        float a = 0; int k, nx = 0; long lit = 0;
+        #define WROUND(ms) do { long long e_ = now + (ms); while (now < e_) { now += 33; k = scene_words(S, now, &a, &nx); \
+                             if (k == 2) scene_words_draw(S, &wg); } } while (0)
+        #define CACHED_R(str) ({ int f_ = 0; for (int i_ = 0; i_ < NTEXT; i_++) if (S->text[i_].used && strstr(S->text[i_].key, str)) f_ = 1; f_; })
+        msg("wo 1 1 8"); msg("timers "); msg("tl 0"); msg("wh "); msg("wr "); msg("ws -1"); WROUND(700);
+        assert(k == 0);                                             /* nothing told: the layer is down */
+        msg("wh Wie wird das Wetter morgen?"); msg("wr Morgen wird es sonnig bei bis zu 18 Grad."); msg("ws -1");
+        k = scene_words(S, now, &a, &nx); assert(k == 2); scene_words_draw(S, &wg);
+        wontheglass("the words", wb, SPOT_W, SPOT_H, &lit);
+        assert(CACHED_R("Morgen") && CACHED_R("Grad."));            /* all of the reply, not what fits a panel's box */
+        if (shots) ppm_wh("words_round", wb, SPOT_W, SPOT_H);
+        WROUND(400);
+        /* the same with far more to say than fits, and broken UTF-8 in it: smaller text and more lines of it, none of
+           them standing under the mask (and nothing written past a buffer, which ASan would say) */
+        { char longer[1001] = ""; while (strlen(longer) < 900) strcat(longer, "Heute stehen drei Termine im Kalender ");
+          strcat(longer, "\xff\xfe kaputt \xe2\x82"); char l[1100]; snprintf(l, sizeof l, "wr %s", longer); msg(l); }
+        WROUND(200); scene_words_draw(S, &wg);
+        wontheglass("a reply over a screen", wb, SPOT_W, SPOT_H, &lit);
+        if (shots) ppm_wh("words_long_round", wb, SPOT_W, SPOT_H);
+        { char word[600]; memset(word, 'W', sizeof word - 1); word[sizeof word - 1] = 0; char l[700]; snprintf(l, sizeof l, "wr %s", word); msg(l); }
+        WROUND(200); scene_words_draw(S, &wg);
+        wontheglass("one word over a line", wb, SPOT_W, SPOT_H, &lit);
+        /* the running timers: three of them, one named at length, so what stands near the top and the bottom of the
+           glass keeps to what its own rows leave rather than the panel's width */
+        msg("wh "); msg("wr "); msg("tl 3\t7200000 7200 0 A very long timer name indeed here\t30000 600 0 Tea\t65000 300 1 Pizza");
+        k = scene_words(S, now, &a, &nx); assert(k == 2); scene_words_draw(S, &wg);
+        wontheglass("three timers", wb, SPOT_W, SPOT_H, &lit);
+        if (shots) ppm_wh("timers_round", wb, SPOT_W, SPOT_H);
+        /* a ringing one: its Stop drawn on the glass and tapped where it is drawn */
+        msg("tl 0"); msg("timers Tea, 10 min");
+        k = scene_words(S, now, &a, &nx); assert(k == 2); scene_words_draw(S, &wg);
+        wontheglass("a ringing timer", wb, SPOT_W, SPOT_H, &lit);
+        if (shots) ppm_wh("ringing_round", wb, SPOT_W, SPOT_H);
+        WROUND(400);                                                /* faded in: before that a tap is the page's */
+        { struct rect r = S->wd.stop; assert(!rect_empty(r)); nsent = 0;
+          rtap((r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2); assert(sent_has("timer stop")); }
+        msg("timers "); WROUND(700); assert(k == 0);
+        #undef WROUND
+        #undef CACHED_R
+    }
 
     printf("frames %d, dirty %.0f px a frame on average; drawing dirty-only %.3f ms a frame (worst %.3f), whole %.3f ms\n",
            frames, (double)drawn_px / frames, t_inc / frames * 1000, worst * 1000, t_full / frames * 1000);

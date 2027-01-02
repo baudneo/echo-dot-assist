@@ -1,29 +1,37 @@
 #!/usr/bin/env python3
 """overlay.py, the PC side: the port's layer for firebreak, in Python's standard library only.
 
-  overlay.py pack BUNDLE OUT.zip [UPDATE_PUB]    OUT.zip = what `firebreak unlock --device cannoli --overlay OUT.zip`
+  overlay.py pack BUNDLE OUT.zip [UPDATE_PUB]    OUT.zip = what `firebreak unlock --device <codename> --overlay OUT.zip`
                                                  bakes into the rooted system image it builds on the computer
 
-An Echo Dot 5 (`cannoli`) is rooted with nothing to build (firebreak, docs/cannoli.md): firebreak takes Amazon's stock
-system image, makes the edits the OS builder made, and writes it; that image is plain rooted stock unless it is given a
+The models firebreak roots (device.conf LAYER=1: the Echo Dot 5, `cannoli`, the Echo Dot 4, `brownie`, which has
+cannoli's storage and boot chain, and the Echo 4, `laser`, on eMMC) are rooted with nothing to build (firebreak,
+devices/<codename>/README.md): firebreak takes Amazon's stock system image, makes the edits the OS builder made, and
+writes it; that image is plain rooted stock unless it is given a
 layer.  A layer is a ZIP with an overlay.json (firebreak/overlay.py says what it reads): the files to add, each taking
 its owner and its SELinux label from a node the image holds, the init files to import, and the policy to apply after
-firebreak's root rules.  This one holds what the OS builder baked in for --port (cannoli-os-builder,
-cannoli_os/system.py install_port and root_policy: the same files, places and modes, so the factory copy a boot falls
-back to is the set an update installs):
+firebreak's root rules.  This one holds what the OS builders baked in for --port (cannoli-os-builder's and
+laser-os-builder's system.py, install_port and root_policy: the same files, places and modes, so the factory copy a
+boot falls back to is the set an update installs):
 
   /system/hassmic/<name>   every file of the update bundle but hassmic.rc, with the mode the bundle gives it
-  /system/hassmic/update.pub  the key the bundle is signed with (update_key below): nothing is installed on the Dot
+  /system/hassmic/update.pub  the key the bundle is signed with (update_key below): nothing is installed on the Echo
                            without that file, and a pushed bundle has to verify under it
   /system/hassmic/VERSION  the bundle's version line
   /init.hassmic.rc         hassmic.rc, imported by init.rc after firebreak's own file
   policy                   the chain install-system.sh applies on the Dot: the model's rules and then hassmic's own
-                           (devices/cannoli/sepolicy.rules, scripts/system/sepolicy-hassmic.rules), each followed by
+                           (devices/<codename>/sepolicy.rules as <codename>.rules, scripts/system/sepolicy-hassmic.rules), each followed by
                            what scripts/system/sepolicy-mirror.sh makes of the policy as it stands then; the mirror
                            script runs on the computer firebreak runs on
+  build                    the Fire OS the layer is made for, as `firebreak builds` names them (8349): a port is
+                           worked out against one system's programs, so firebreak refuses a layer that names none, and
+                           puts the build a layer names on the Echo before it bakes the layer in, whatever the Echo
+                           held.  The bundle's own word too: the `_user_<build>_` of its device.conf's FIRMWARE_FILE,
+                           the stock update devices/<codename>/device.conf pins (fireos_build below)
 
 The layer of a bundle is the same bytes whoever packs it (sorted members, one fixed time): CI holds the release job's
-to the build job's, as it does the bundle.
+to the build job's, as it does the bundle.  The model is the bundle's own word: its device.conf's PRODUCT, the folder
+of devices/ whose device.conf names that product, and only one whose device.conf in the bundle says LAYER=1.
 """
 import json, os, re, sys, zipfile
 
@@ -33,12 +41,9 @@ from otatool import check, die, slurp, weak
 NAME = "echo-dot-assist"
 OWNER = "secrets/update.pub"                # the owner's update key: the public half of secrets/update.key
 PLACE = "system/hassmic"
-POLICY = [{"rules": "cannoli.rules"}, {"mirror": "sepolicy-mirror.sh"},
-          {"rules": "hassmic.rules"}, {"mirror": "sepolicy-mirror.sh"}]
-# what the policy steps read, in this tree
-TREE = {"cannoli.rules": "devices/cannoli/sepolicy.rules",
-        "hassmic.rules": "scripts/system/sepolicy-hassmic.rules",
-        "sepolicy-mirror.sh": "scripts/system/sepolicy-mirror.sh"}
+# what the policy steps read, in this tree, beside the model's rules (tree() adds them)
+SHARED = {"hassmic.rules": "scripts/system/sepolicy-hassmic.rules",
+          "sepolicy-mirror.sh": "scripts/system/sepolicy-mirror.sh"}
 ROOT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 STAMP = (1980, 1, 1, 0, 0, 0)              # ZIP's epoch: the files' times are not the layer's
 
@@ -65,6 +70,52 @@ def bundle(path):
     if data[at:] != b"end\n" or not files:
         die(f"{path}: the bundle ends badly")
     return version.decode(), files
+
+
+def conf_var(text, name):
+    """a variable of a device.conf as sh reads the plain ones: NAME=value or NAME="value", a comment after it"""
+    found = re.search(rb'^' + name.encode() + rb'=("?)([A-Za-z0-9._/-]*)\1[ \t]*(?:#.*)?$', text, re.M)
+    return found[2].decode() if found else None
+
+
+def conf_of(files):
+    """the bundle's device.conf, as the bundle carries it: the model's word for what it is and which stock update it was
+worked out against"""
+    conf = {name: data for name, _, data in files}.get("device.conf")
+    if conf is None:
+        die("the bundle carries no device.conf: which model it is for is its word")
+    return conf
+
+
+def fireos_build(conf):
+    """the Fire OS build the layer is made for, as `firebreak builds` names it: the `_user_<build>_` of the device.conf's
+FIRMWARE_FILE, the stock update the model was worked out against (cannoli's update-kindle-cannoli-NS6575_user_8349_…: 8349)"""
+    firmware = conf_var(conf, "FIRMWARE_FILE")
+    found = re.search(r"_user_(\d+)_", firmware or "")
+    if found is None:
+        die("the bundle's device.conf names no Fire OS build: no FIRMWARE_FILE with _user_<build>_ in it"
+            + (f", but {firmware}" if firmware else ""))
+    return found[1]
+
+
+def model(conf):
+    """the codename of the model a bundle's device.conf is for (its PRODUCT), which must have a layer (LAYER=1)"""
+    product = conf_var(conf, "PRODUCT")
+    if conf_var(conf, "LAYER") != "1":
+        die(f"the bundle's model ({product or '?'}) is not one firebreak roots: its device.conf has no LAYER=1")
+    devices = os.path.join(ROOT, "devices")
+    for codename in sorted(os.listdir(devices)):
+        path = os.path.join(devices, codename, "device.conf")
+        if product and os.path.isfile(path) and conf_var(slurp(path), "PRODUCT") == product:
+            return codename
+    die(f"no devices/*/device.conf names the bundle's product {product or '(none)'}")
+
+
+def tree(codename):
+    """the files the policy steps read, as the layer's members, and the chain that names them"""
+    rules = codename + ".rules"
+    return ({rules: f"devices/{codename}/sepolicy.rules", **SHARED},
+            [{"rules": rules}, {"mirror": "sepolicy-mirror.sh"}, {"rules": "hassmic.rules"}, {"mirror": "sepolicy-mirror.sh"}])
 
 
 def release_pub():
@@ -112,8 +163,11 @@ def pack(source, out, named=None):
     version, files = bundle(source)
     if "hassmic.rc" not in [name for name, _, _ in files]:
         die(f"{source}: the bundle carries no hassmic.rc")
+    conf = conf_of(files)
+    codename, build = model(conf), fireos_build(conf)   # the model first: a bundle of one without a layer is refused as such
     members = {name: data for name, _, data in files}
-    mine = sorted(set(members) & {"VERSION", "update.pub", "overlay.json", *TREE})
+    files_of_tree, policy = tree(codename)
+    mine = sorted(set(members) & {"VERSION", "update.pub", "overlay.json", *files_of_tree})
     if mine:
         die(f"{source}: the bundle names a file of the layer's own: " + " ".join(mine))
     # the bundle's files as install_port places them; update.pub and VERSION after them, both 644; hassmic.rc as
@@ -123,9 +177,9 @@ def pack(source, out, named=None):
     entries += [{"path": f"{PLACE}/update.pub", "member": "update.pub", "mode": "644", "like": "system/bin"},
                 {"path": f"{PLACE}/VERSION", "member": "VERSION", "mode": "644", "like": "system/bin"},
                 {"path": "init.hassmic.rc", "member": "hassmic.rc", "mode": "644", "like": "init.rc"}]
-    manifest = {"format": 1, "name": NAME, "version": version, "files": entries,
-                "imports": ["init.hassmic.rc"], "policy": POLICY}
-    members.update({name: slurp(os.path.join(ROOT, path)) for name, path in TREE.items()})
+    manifest = {"format": 1, "name": NAME, "version": version, "build": build, "files": entries,
+                "imports": ["init.hassmic.rc"], "policy": policy}
+    members.update({name: slurp(os.path.join(ROOT, path)) for name, path in files_of_tree.items()})
     members["update.pub"], members["VERSION"] = key, version.encode()
     members["overlay.json"] = json.dumps(manifest, indent=1, sort_keys=True).encode()
     if os.path.lexists(out):
@@ -134,7 +188,7 @@ def pack(source, out, named=None):
         for name in sorted(members):
             z.writestr(zipfile.ZipInfo(name, STAMP), members[name])
     os.chmod(out, 0o644)
-    print(f"{out}: version {version}, {len(files)} files of the bundle, update key {key[:4].hex()} ({why}), {os.path.getsize(out)} bytes")
+    print(f"{out}: {codename}, Fire OS {build}, version {version}, {len(files)} files of the bundle, update key {key[:4].hex()} ({why}), {os.path.getsize(out)} bytes")
 
 
 def main(a):

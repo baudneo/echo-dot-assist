@@ -23,6 +23,14 @@
  * Sizes in shares of the layer's height: the first try (an Echo Show 5, 2026-11-03, the text in a strip of 55 % at the
  * bottom, the reply at 15 % of it, four lines at most) was small and cut short on a screen black above it, so the
  * words take the whole layer, the reply from 14 % of its height down to 7.5 %, as many lines as fit, in the middle.
+ *
+ * A round panel (the Spot, the platform's rd) masks its corners away, so a block that keeps the panel's width loses the
+ * ends of its lines exactly where it grows tall - which is where they stand when there is most to say.  There the block
+ * stands about the middle of the glass instead and every line takes the chord the circle leaves at the rows it covers:
+ * centred, since a round glass has no straight edge to stand text against, and no wider than its own rows allow, so it
+ * grows from the middle outwards and hides none of itself under the mask however long the reply is.  The bar along the
+ * reply's left edge becomes the same mark along its top.  A rectangular Show has no rd and lays this out exactly as it
+ * always did: the layer's box, the lines left of the bar, the block centred between its margins.
  */
 #include "ui.h"
 #include <math.h>
@@ -52,8 +60,8 @@ int words_msg(struct scene *s, const char *cmd, const char *a)
 {
     struct words *w = &s->wd;
     if (eq(cmd, "wo")) {
-        int on = 0, t = 0, hold = 8;
-        if (sscanf(a, "%d %d %d", &on, &t, &hold) >= 2) { w->on = on; w->timers_on = t; w->hold_s = hold < 0 ? 0 : hold; }
+        int on = 0, t = 0, hold = 8, sh = 1;
+        if (sscanf(a, "%d %d %d %d", &on, &t, &hold, &sh) >= 2) { w->on = on; w->timers_on = t; w->hold_s = hold < 0 ? 0 : hold; w->shorts = sh; }
     } else if (eq(cmd, "wh")) snprintf(w->heard, sizeof w->heard, "%s", a);
     else if (eq(cmd, "wr")) snprintf(w->reply, sizeof w->reply, "%s", a);
     else if (eq(cmd, "ws")) { long long ago = atoll(a); w->idle = ago >= 0; w->idle_at = s->now - (ago > 0 ? ago : 0); }
@@ -86,10 +94,28 @@ static long long left_ms(const struct scene *s, const struct wtimer *t)
     return l < 0 ? 0 : l;
 }
 
+/* a short confirmation ("Done", "Turned on the kitchen lights"): heard, nothing to read, so with "Short replies on
+ * screen" off the words go as it comes (what was said showed while the Echo thought).  Six words at most, and no
+ * question (the Echo listens for the answer: seen is better) nor digit (a time, a temperature: an answer worth
+ * reading) */
+static int confirmation(const char *r)
+{
+    if (strstr(r, "\xEF\xBC\x9F") || strstr(r, "\xC2\xBF")) return 0;   /* (the full-width question mark, Spanish's opening one) */
+    int n = 0, in = 0;
+    for (const char *p = r; *p; p++) {
+        if (*p == '?' || (*p >= '0' && *p <= '9')) return 0;
+        int sp = *p == ' ' || *p == '\t' || *p == '\n';
+        if (!sp && !in) n++;
+        in = !sp;
+    }
+    return n > 0 && n <= 6;
+}
+
 static int what(const struct scene *s)
 {
     const struct words *w = &s->wd;
-    if (w->on && (w->heard[0] || w->reply[0]) && (!w->idle || !w->hold_s || s->now - w->idle_at < w->hold_s * 1000LL)) return W_WORDS;
+    if (w->on && (w->heard[0] || w->reply[0]) && (!w->idle || !w->hold_s || s->now - w->idle_at < w->hold_s * 1000LL)
+        && (w->shorts || !w->reply[0] || !confirmation(w->reply))) return W_WORDS;
     if (w->timers_on && s->timers[0]) return W_RING;
     if (w->timers_on && w->nt && !w->timers_hidden) return W_TIMERS;
     return W_NONE;
@@ -236,44 +262,82 @@ static int wrap(struct scene *s, const char *t, float px, int bold, float maxw, 
     return n;
 }
 
-static void put_text(struct scene *s, struct gfx *g, const char *str, size_t n, float px, int bold, float maxw, float x, float y, uint32_t rgb)
+static void put_text(struct scene *s, struct gfx *g, const char *str, size_t n, float px, int bold, float maxw,
+                     float x, float y, int centred, uint32_t rgb)
 {
     char b[TEXT_MAX];
     if (n >= sizeof b) n = sizeof b - 1;
     while (n && ((unsigned char)str[n] & 0xC0) == 0x80) n--;    /* (a cut between code points) */
     memcpy(b, str, n); b[n] = 0;
     const struct ui_text *t = text_mask(s, b, px, bold, maxw);
-    if (t) gfx_mask(g, (int)lroundf(x), (int)lroundf(y), t->m, t->w, t->h, t->stride, rgb, 255);
+    if (!t) return;
+    gfx_mask(g, (int)lroundf(centred ? x - t->w / 2.0f : x), (int)lroundf(y), t->m, t->w, t->h, t->stride, rgb, 255);
+}
+
+/* Where a block of lines stands on this panel, and how far it may reach up or down from there (words_draw, timers_draw):
+ * about the middle of the layer, in the room its margins leave it - exactly where it always stood - and on a round panel
+ * about the middle of the glass, in as much of that as reaches up or down before its mask closes in. */
+static void block_mid(const struct scene *s, float margin, float *mid, float *room)
+{
+    float H = (float)s->h;
+    *mid = H / 2; *room = H - 2 * margin;
+    if (!s->rrad) return;
+    *mid = (float)s->rcy;
+    *room = fminf(*room, 2 * (fminf(*mid, H - *mid) - margin));
+}
+
+/* The span one row of the block may take at the rows it stands on (words_draw, timers_draw): what is left of the layer
+ * between its margins where the panel is rectangular - the very edges this arithmetic always gave - and on a round panel
+ * only the chord the glass leaves there, less those margins: a line narrows with the circle instead of running under its
+ * mask. */
+static void line_span(const struct scene *s, float y0, float y1, float side, float *a, float *b)
+{
+    if (!s->rrad) return;
+    float sx0, sx1;
+    safe_span(s, y0, y1, &sx0, &sx1);
+    *a = fmaxf(*a, sx0 + side); *b = fminf(*b, sx1 - side);
+    if (*b <= *a) { *a = sx0; *b = fmaxf(sx0, sx1); }           /* these rows leave less than two margins of glass */
 }
 
 static void words_draw(struct scene *s, struct gfx *g)
 {
     const char *heard = s->wd.heard, *reply = s->wd.reply;
+    int round = s->rrad != 0;
     float H = (float)s->h, margin = H * 0.08f, side = s->w * 0.05f, bar = fmaxf(3, s->w * 0.004f), gap = bar * 3;
-    float x = side + bar + gap, maxw = s->w - x - side;
+    float mid, room; block_mid(s, margin, &mid, &room);
     struct wline hl[MAX_LINES], rl[MAX_LINES];
     int nh = 0, nr = 0, hshown = 0, rshown = 0;
-    float L = 0, Lh = 0, hblock = 0;
-    /* the largest reply whose block fits: the heard lines (three at most), a gap, every reply line */
+    float L = 0, Lh = 0, hblock = 0, block = 0, maxw = s->w - (side + bar + gap) - side;
+    /* the largest reply whose block fits: the heard lines (three at most), a gap, every reply line - and none of it
+       wider than the rows it stands on leave clear of the glass.  On a round panel that is what tells how many lines
+       there are, and the lines tell that: tried again narrower until the two agree, as face.c's big_clock does */
     for (L = H * 0.14f; ; L *= 0.93f) {
         int last = L <= H * 0.075f;
         if (last) L = H * 0.075f;
         Lh = fmaxf(L * 0.62f, H * 0.065f);
-        nh = heard[0] ? wrap(s, heard, Lh, 0, maxw, hl, MAX_LINES) : 0;
-        nr = reply[0] ? wrap(s, reply, L, 0, maxw, rl, MAX_LINES) : 0;
-        hshown = nh < HEARD_LINES ? nh : HEARD_LINES;
-        hblock = hshown ? hshown * Lh * 1.05f + (nr ? Lh * 0.5f : 0) : 0;
-        rshown = (int)((H - 2 * margin - hblock) / (L * 1.05f));
-        if (rshown > nr) rshown = nr;
-        if (rshown > MAX_LINES) rshown = MAX_LINES;
+        for (int i = 0; ; i++) {
+            nh = heard[0] ? wrap(s, heard, Lh, 0, maxw, hl, MAX_LINES) : 0;
+            nr = reply[0] ? wrap(s, reply, L, 0, maxw, rl, MAX_LINES) : 0;
+            hshown = nh < HEARD_LINES ? nh : HEARD_LINES;
+            hblock = hshown ? hshown * Lh * 1.05f + (nr ? Lh * 0.5f : 0) : 0;
+            rshown = (int)((room - hblock) / (L * 1.05f));
+            if (rshown > nr) rshown = nr;
+            if (rshown > MAX_LINES) rshown = MAX_LINES;
+            if (nr && rshown < 1) rshown = 1;
+            block = hblock + rshown * L * 1.05f;
+            float a = side + bar + gap, b = s->w - side;                 /* the layer's own box: what a Show keeps */
+            line_span(s, mid - block / 2, mid + block / 2, side, &a, &b);
+            if (i >= 4 || b - a >= maxw - 0.5f) { if (round) maxw = fminf(maxw, b - a); break; }
+            maxw = b - a;                                                 /* the mask takes the ends of these rows */
+        }
         if (rshown >= nr || last) break;
     }
-    if (nr && rshown < 1) rshown = 1;
-    float block = hblock + rshown * L * 1.05f, y = margin + fmaxf(0, (H - 2 * margin - block) / 2);
+    float x = round ? (float)s->rcx : side + bar + gap,           /* centred on the glass; left of the bar on a Show */
+          y = fmaxf(round ? mid - room / 2 : margin, mid - block / 2);
     for (int i = 0; i < hshown; i++) {                          /* the last one shown, cut: the rest after it, ellipsised */
         size_t n = i == hshown - 1 && nh > hshown ? strlen(hl[i].a) : (size_t)hl[i].n;
         if (n > (size_t)hl[i].n + 64) n = (size_t)hl[i].n + 64;
-        put_text(s, g, hl[i].a, n, Lh, 0, maxw, x, y, DIM);
+        put_text(s, g, hl[i].a, n, Lh, 0, maxw, x, y, round, DIM);
         y += Lh * 1.05f;
     }
     if (hshown && nr) y += Lh * 0.5f;
@@ -281,10 +345,17 @@ static void words_draw(struct scene *s, struct gfx *g)
     for (int i = 0; i < rshown; i++) {
         size_t n = i == rshown - 1 && nr > rshown ? strlen(rl[i].a) : (size_t)rl[i].n;
         if (n > (size_t)rl[i].n + 64) n = (size_t)rl[i].n + 64;
-        put_text(s, g, rl[i].a, n, L, 0, maxw, x, y, FG);
+        put_text(s, g, rl[i].a, n, L, 0, maxw, x, y, round, FG);
         y += L * 1.05f;
     }
-    if (rshown) gfx_rrect(g, side, r0 + L * 0.15f, side + bar, y - L * 0.2f, bar / 2, CYAN, 255);   /* the band's listening colour */
+    if (!rshown) return;
+    if (!round) { gfx_rrect(g, side, r0 + L * 0.15f, side + bar, y - L * 0.2f, bar / 2, CYAN, 255); return; }   /* the band's listening colour */
+    /* The same mark along the top of the reply, which is where it reads on a round glass: centred, as long as three of
+       its words, and kept within what the row it stands on leaves clear of the mask. */
+    float t = fmaxf(bar, H * 0.007f), by = r0 - (hshown ? Lh : L) * 0.45f;   /* its bottom, in the gap above the reply */
+    float a = (float)s->rcx - L * 1.6f, b = (float)s->rcx + L * 1.6f;
+    line_span(s, by - t, by, side, &a, &b);
+    if (b > a) gfx_rrect(g, a, by - t, b, by, t / 2, CYAN, 255);
 }
 
 /* the time left and its unit (SI's symbols, the same in every language): "1:02:05" h, "4:59" min, under a minute the
@@ -304,41 +375,47 @@ static void timers_draw(struct scene *s, struct gfx *g, int ringing)
     if (ringing) { memset(t, 0, sizeof t[0]); n = 1; }
     else n = sorted(s, t);
     if (n <= 0) return;
-    float H = (float)s->h, W = (float)s->w, margin = H * 0.08f, room = (H - 2 * margin) / n;
+    int round = s->rrad != 0;
+    float H = (float)s->h, W = (float)s->w, margin = H * 0.08f, side = W * 0.05f;
+    float mid, reach; block_mid(s, margin, &mid, &reach);
+    float room = reach / n;
     float ts = ringing ? H * 0.28f : fminf(room * 0.55f, H * 0.34f), ns = fmaxf(ts * 0.26f, H * 0.065f), us = ts * 0.42f;   /* time, name, unit */
     float bh = fmaxf(4, H * 0.012f), bw = W * 0.5f, between = n > 1 ? ns * 0.9f : 0;
     float ph = ringing ? H * 0.15f : 0, pgap = ringing ? H * 0.06f : 0;                         /* the Stop pill */
-    float block = ns * 1.1f + ts + bh * 2 + between, y0 = margin + fmaxf(0, (H - 2 * margin - block * n + between - ph - pgap) / 2);
+    float block = ns * 1.1f + ts + bh * 2 + between, tall = block * n - between + ph + pgap;
+    float y0 = fmaxf(round ? mid - reach / 2 : margin, mid - tall / 2);
     s->wd.stop = (struct rect){ 0, 0, 0, 0 };
     for (int i = 0; i < n; i++) {
         float y = y0 + i * block;
+        /* What the glass leaves at this timer's rows: all of it on a Show, which is what these numbers always were, and
+           on a round one the chord there - so a timer standing near the top or the bottom of the glass keeps its name
+           and the whole of its bar above the mask, as the one in the middle does. */
+        float a = 0, b = W;
+        line_span(s, y, y + block + (ringing ? bh + ph : 0), side, &a, &b);
+        float cx = (a + b) / 2, avail = fmaxf(b - a, W * 0.3f);
         long long l = left_ms(s, &t[i]);
         char clk[32], zero[32]; const char *unit = clock_text(clk, sizeof clk, l, ringing);
         uint32_t col = ringing ? ORANGE : t[i].active ? FG : FAINT;
         const char *name = ringing ? s->timers : t[i].name;     /* (ringing: every one that rings, "tea, 5 min") */
-        if (name[0]) {
-            float nw = width(s, name, strlen(name), ns, 0);
-            put_text(s, g, name, strlen(name), ns, 0, W * 0.9f, (W - fminf(nw, W * 0.9f)) / 2, y, DIM);
-        }
+        if (name[0]) put_text(s, g, name, strlen(name), ns, 0, fminf(W * 0.9f, avail), cx, y, 1, DIM);
         y += ns * 1.1f;
         /* placed by the width of the same text with every digit a 0, so a running clock keeps still */
         size_t k = 0; for (const char *c = clk; *c && k + 1 < sizeof zero; c++) zero[k++] = *c >= '0' && *c <= '9' ? '0' : *c;
         zero[k] = 0;
         float tw = width(s, zero, k, ts, 1), uw = unit[0] ? width(s, unit, strlen(unit), us, 0) : 0, sp = unit[0] ? ts * 0.12f : 0;
-        float x = (W - tw - sp - uw) / 2;
-        put_text(s, g, clk, strlen(clk), ts, 1, W, x, y, col);
+        float x = cx - (tw + sp + uw) / 2;
+        put_text(s, g, clk, strlen(clk), ts, 1, W, x, y, 0, col);
         /* the unit on the same baseline: each line's text is 0.8 of its height, centred in it */
-        if (unit[0]) put_text(s, g, unit, strlen(unit), us, 0, W, x + tw + sp, y + 0.78f * ts - 0.78f * us, t[i].active || ringing ? DIM : FAINT);
+        if (unit[0]) put_text(s, g, unit, strlen(unit), us, 0, W, x + tw + sp, y + 0.78f * ts - 0.78f * us, 0, t[i].active || ringing ? DIM : FAINT);
         y += ts + bh;
         float f = ringing || t[i].total <= 0 ? 1 : clampf((float)l / (t[i].total * 1000.0f), 0, 1);
-        float bx = (W - bw) / 2;
-        gfx_rrect(g, bx, y, bx + bw, y + bh, bh / 2, LINE, 255);   /* the track */
-        if (f > 0) gfx_rrect(g, bx, y, bx + fmaxf(bh, bw * f), y + bh, bh / 2, ringing ? ORANGE : t[i].active ? CYAN : FAINT, 255);
+        float w = fminf(bw, avail), bx = cx - w / 2;
+        gfx_rrect(g, bx, y, bx + w, y + bh, bh / 2, LINE, 255);   /* the track */
+        if (f > 0) gfx_rrect(g, bx, y, bx + fmaxf(bh, w * f), y + bh, bh / 2, ringing ? ORANGE : t[i].active ? CYAN : FAINT, 255);
         if (ringing) {                                          /* Stop, as the face's, large: tapped across the room's */
-            float pw = fmaxf(W * 0.3f, ph * 3), px0 = (W - pw) / 2, py0 = y + bh + pgap;    /* reach */
+            float pw = fminf(fmaxf(W * 0.3f, ph * 3), avail), px0 = cx - pw / 2, py0 = y + bh + pgap;    /* reach */
             gfx_rrect(g, px0, py0, px0 + pw, py0 + ph, ph / 2, ORANGE, 255);
-            float lw = width(s, "Stop", 4, ph * 0.6f, 1);
-            put_text(s, g, "Stop", 4, ph * 0.6f, 1, pw, (W - lw) / 2, py0 + ph * 0.2f, 0x1A1D22);
+            put_text(s, g, "Stop", 4, ph * 0.6f, 1, pw, cx, py0 + ph * 0.2f, 1, 0x1A1D22);
             /* (a finger's margin around it: a tap that lands a little off still stops it) */
             s->wd.stop = (struct rect){ (int)(px0 - H * 0.04f), (int)(py0 - H * 0.04f), (int)(px0 + pw + H * 0.04f), (int)(py0 + ph + H * 0.04f) };
         }

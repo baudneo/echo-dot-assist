@@ -1,7 +1,8 @@
 /* touch.c, the Echo Show's touchscreen as android.c reads it: protocol B reports through a pipe, what reaches the scene.
  * The finger that came first is the touch; a tap, a swipe; a lift and the next finger in one report; typing with two
  * thumbs (the second key once the first lifts); a two-finger tap (one tap); a two-finger swipe (the second finger never
- * a tap of its own where it lifts); a touch that wakes the screen (none of it, nor of its other fingers, a touch) */
+ * a tap of its own where it lifts); a touch that wakes the screen (none of it, nor of its other fingers, a touch).  The
+ * same for a panel of protocol A at the end, as the Echo Spot's reports it */
 #include "../../src/ui/touch.h"
 #include "../../src/ui/scene.h"
 #include <assert.h>
@@ -35,6 +36,13 @@ static void down(int k, int id, int x, int y) { slot(k); ev(EV_ABS, ABS_MT_TRACK
 static void move(int k, int x, int y) { slot(k); ev(EV_ABS, ABS_MT_POSITION_X, x); ev(EV_ABS, ABS_MT_POSITION_Y, y); }
 static void up(int k) { slot(k); ev(EV_ABS, ABS_MT_TRACKING_ID, -1); }
 static void syn(struct touch *t) { ev(EV_SYN, SYN_REPORT, 0); touch_read(t, NULL); clk += 10; }
+
+/* protocol A, as Fire OS 5.5's Echo Spot reports it (rook's mtk-tpd): no slots, and every report of the finger down
+ * again with the one tracking id it gave the first touch -- which it never takes back (-1 is not in its range).  What
+ * says whether a finger is down at all is BTN_TOUCH, and its lift comes alone in a report */
+static void adown(int x, int y) { ev(EV_KEY, BTN_TOUCH, 1); ev(EV_ABS, ABS_MT_TRACKING_ID, 0); ev(EV_ABS, ABS_MT_POSITION_X, x); ev(EV_ABS, ABS_MT_POSITION_Y, y); }
+static void amove(int x, int y) { ev(EV_ABS, ABS_MT_TRACKING_ID, 0); ev(EV_ABS, ABS_MT_POSITION_X, x); ev(EV_ABS, ABS_MT_POSITION_Y, y); }
+static void aup(void) { ev(EV_KEY, BTN_TOUCH, 0); }
 
 /* what came since the last look, as "D100,384 M.. U.." */
 static const char *seen(void)
@@ -98,6 +106,43 @@ int main(void)
     /* and after it all is as before */
     at_start(); down(0, 13, 100, 216); syn(&t); up(0); syn(&t);
     assert(!strcmp(seen(), "D100,200 U100,200"));
+
+    /* ---- the same, on a panel of protocol A (rook's mtk-tpd, Fire OS 5.5): each tap its own touch, though the driver
+       keeps one tracking id for every finger and lifts its finger with BTN_TOUCH alone.  Taken as protocol B, the first
+       lift is unseen and the gesture never ends: every next touch a move of that first one, no tap anywhere -- the
+       drawer of the Spot following a finger nobody is touching (measured 2026-12-28) */
+    int fda[2]; assert(!pipe(fda)); fcntl(fda[0], F_SETFL, O_NONBLOCK);
+    struct touch ta = { .fd = fda[0], .W = 480, .H = 480, .grip = 16, .xmin = 0, .xmax = 479, .ymin = 0, .ymax = 479,
+                        .screen_on = &screen_on, .interactive = on_now, .wake = wake };
+    touch_reset(&ta); ta.slot = 0; ta.proto_a = 1; wr = fda[1];
+    /* a tap: the panel sends its report again and again while the finger stays (the same place each time), then the
+     * lift alone */
+    at_start(); adown(100, 216); syn(&ta); amove(100, 216); syn(&ta); aup(); syn(&ta);
+    assert(!strcmp(seen(), "D100,200 M100,200 U100,200"));
+    /* the next tap, in another place: a touch of its own, not the last one going on */
+    at_start(); adown(300, 416); syn(&ta); amove(300, 416); syn(&ta); aup(); syn(&ta);
+    assert(!strcmp(seen(), "D300,400 M300,400 U300,400"));
+    /* a swipe down, and a tap with no report of the same place in it */
+    at_start(); adown(100, 216); syn(&ta);
+    for (int y = 256; y <= 416; y += 40) { amove(100, y); syn(&ta); }
+    aup(); syn(&ta);
+    assert(!strcmp(seen(), "D100,200 M100,240 M100,280 M100,320 M100,360 M100,400 U100,400"));
+    at_start(); adown(100, 416); syn(&ta); aup(); syn(&ta);
+    assert(!strcmp(seen(), "D100,400 U100,400"));
+    /* the events lost between two reports (SYN_DROPPED) over that lift the kernel cannot read back for want of slots:
+     * the finger ends there, and what comes after is a new touch */
+    at_start(); adown(100, 216); syn(&ta); ev(EV_SYN, SYN_DROPPED, 0); syn(&ta);
+    assert(!strcmp(seen(), "D100,200 U100,200"));
+    at_start(); adown(200, 216); syn(&ta); aup(); syn(&ta);
+    assert(!strcmp(seen(), "D200,200 U200,200"));
+    /* the screen off: that touch is only a wake, here too */
+    screen_on = really_on = 0;
+    at_start(); adown(100, 216); syn(&ta); amove(120, 216); syn(&ta); aup(); syn(&ta);
+    assert(!strcmp(seen(), "") && wakes == 2);
+    screen_on = really_on = 1;
+    at_start(); adown(100, 216); syn(&ta); aup(); syn(&ta);
+    assert(!strcmp(seen(), "D100,200 U100,200"));
+
     printf("touch_test: ok\n");
     return 0;
 }

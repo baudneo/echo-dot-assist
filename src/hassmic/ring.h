@@ -35,7 +35,7 @@ int  ring_effect_listed(int i);            /* offered to Home Assistant: not "Sp
 int  ring_generate(const char *dir);
 /* run: plays (op "-s") or stops ("-u") a pattern, ledctrl's options.  Looks whether the installed set is this build's.
  * reloaded: after ring_reload, without the module's lock (custom_changed: ring_custom() or ring_per_led() is not
- * what it was) */
+ * what it was); and with 0 for a ledcontroller that started again by itself (binary sets), which has forgotten its level */
 void ring_start(void (*run)(const char *op, const char *name), void (*reloaded)(int custom_changed));
 int  ring_custom(void);                     /* ours are in ledcontroller: Home Assistant gets the light */
 int  ring_assistant_steps(void);            /* and "hassmic_assist_NN": stock's volume_step-NN in cyan */
@@ -67,6 +67,7 @@ int  ring_designs_live(void);
  * patterns, frame by frame); malloc'd.  NULL: stock's files are the animations (ringdesign.c rd_stock reads them) */
 char *ring_stock(int i, size_t *n);
 void ring_unset(const char *pattern);
+int ring_pattern_active(const char *pattern);   /* set and still within its duration */
 /* One of the Echo's own patterns shows now (ring_set and not unset or played out): the live ring (ringlive.h) waits */
 int  ring_busy(void);
 /* The live ring draws Home Assistant's light (ringlive.h, "Light ring live" on): ring.c plays no palette pattern for it
@@ -82,6 +83,7 @@ int  ring_live_put(const char *rgb);
 void ring_live_show(int on);
 int  ring_live_on(void);
 void ring_tick(void);                       /* every 200 ms: the beam while listening, the light back after the Echo's */
+int  ring_follows_beam(void);               /* 1: the listening ring turns towards the talker (ring.c); 0: never (the band) */
 void ring_light_get(struct ring_light *l);
 void ring_light_set(const struct ring_light *l, unsigned flash_ms);  /* flash_ms > 0: blinks that long, then as before */
 int  ring_rotation(int set);                /* LEDs the fill's start is turned by, 0..ring_leds()-1; -1 reads */

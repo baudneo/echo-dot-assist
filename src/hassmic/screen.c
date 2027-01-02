@@ -35,11 +35,15 @@
 #define _GNU_SOURCE                     /* pipe2 on glibc */
 #endif
 #include "screen.h"
+#include "arb.h"
 #include "board.h"
 #include "core.h"
 #include "call.h"
+#include "dropin.h"
+#include "http.h"
 #include "json.h"
 #include "mass.h"
+#include "monocond.h"
 #include "ring.h"
 #include "sendspin.h"
 #include "settings.h"
@@ -75,7 +79,7 @@
 #define KIOSK_PKG "me.jxl.kiosk_satellite"
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t cv = PTHREAD_COND_INITIALIZER;
+MONO_COND(cv)
 /* told: the UI has it on; came: it came on since the last write; at: when it came on (mono_ms) */
 static struct { char name[48]; int on, told, came; unsigned gen, sent; long long at; } pats[NPAT];
 static int npats;
@@ -108,7 +112,7 @@ struct app { char pkg[96], label[64]; int sys; };
 static struct app apps[64], apps_new[64]; static int napps, napps_new;
 /* Words and timers over the screen (screen_words, the UI's words.c): the settings (wo), what was said and the reply with
  * whether the satellite is idle again and since when (wh, wr, ws); the timers are the core's, read with its state */
-static int words_on, words_hold = 8, timers_show;               /* (lock) */
+static int words_on, words_hold = 8, words_short = 1, timers_show;   /* (lock) */
 /* The idle screen (screen.h): the screen saver and its timeout, told to the UI with the words' settings (ck, at
  * wo_gen); the timeout read by ring_band.c too.  5 min: stock's screen_off_timeout_standard, what the Echo did before */
 static int clock_big, sleep_min = 5;                            /* (lock) */
@@ -302,6 +306,7 @@ static int setting(int *v, int set, int lo, int hi)
 }
 int screen_words_on(int set) { return setting(&words_on, set, 0, 1); }
 int screen_words_hold(int set) { return setting(&words_hold, set, 0, 120); }
+int screen_words_short(int set) { return setting(&words_short, set, 0, 1); }
 int screen_timers_on(int set) { return setting(&timers_show, set, 0, 1); }
 int screen_clock(int set) { return setting(&clock_big, set, 0, 1); }
 int screen_sleep_min(int set) { return setting(&sleep_min, set, 0, 120); }
@@ -466,16 +471,19 @@ static void marker(pid_t pid)
  * must not hold their ends), every other descriptor closed in the child, execve */
 static pid_t ui_start(int band, int *in, int *out)
 {
-    int pin[2], pout[2]; char dex[PATH_MAX], lib[PATH_MAX], cp[PATH_MAX + 16], bs[24];
+    int pin[2], pout[2]; char dex[PATH_MAX], lib[PATH_MAX], cp[PATH_MAX + 16], bs[24], rr[24], lp[PATH_MAX + 20];
     const char *fake = getenv("HASSMIC_SCREEN");
     next_to_me("screen.dex", dex, sizeof dex); next_to_me("libhmui.so", lib, sizeof lib);
     static int told;
     if (!fake && (access(dex, R_OK) || access(lib, R_OK))) { if (!told++) fprintf(stderr, "screen: %s or %s missing, no screen UI\n", dex, lib); return -1; }
     snprintf(cp, sizeof cp, "CLASSPATH=%s", dex); snprintf(bs, sizeof bs, "HMUI_BAND=%d", band);
+    /* the round glass's diameter (board.round_px, 0 rectangular): a round panel masks its corners and lights its edge,
+     * so its content keeps to the circle (android.c, which says it to the scene as rd: scene.h) */
+    snprintf(rr, sizeof rr, "HMUI_ROUND=%d", board.round_px);
     /* libhmui.so's folder on the library path: Android 7's class loader namespace (libnativeloader) lets System.load
      * open only /data, /mnt/expand and java.library.path, which app_process takes from LD_LIBRARY_PATH.  Installed in
      * /system/hassmic, without it: "dlopen failed: library ... is not accessible for the namespace" (cronos, 2026-11-04) */
-    char lp[PATH_MAX + 20]; snprintf(lp, sizeof lp, "LD_LIBRARY_PATH=%s", lib);
+    snprintf(lp, sizeof lp, "LD_LIBRARY_PATH=%s", lib);
     char *slash = strrchr(lp, '/'); if (slash && slash > lp + 16) *slash = '\0';
     /* ...and the child's real group made its effective one first, as main.c's child_ids: runas -r leaves hassmic real
      * group 3990 and effective system, the kernel makes an exec with the two apart AT_SECURE (cap_bprm_secureexec), and
@@ -484,10 +492,11 @@ static pid_t ui_start(int band, int *in, int *out)
     gid_t eg = getegid();
     extern char **environ;
     size_t ne = 0; while (environ[ne]) ne++;
-    char **envp = malloc((ne + 4) * sizeof *envp);
+    char **envp = malloc((ne + 5) * sizeof *envp);
     if (!envp) return -1;
-    size_t m = 0; envp[m++] = cp; envp[m++] = bs; envp[m++] = lp;
+    size_t m = 0; envp[m++] = cp; envp[m++] = bs; envp[m++] = rr; envp[m++] = lp;
     for (size_t i = 0; i < ne; i++) if (strncmp(environ[i], "CLASSPATH=", 10) && strncmp(environ[i], "HMUI_BAND=", 10) &&
+                                        strncmp(environ[i], "HMUI_ROUND=", 11) &&
                                         strncmp(environ[i], "LD_LIBRARY_PATH=", 16)) envp[m++] = environ[i];
     envp[m] = NULL;
     long maxfd = sysconf(_SC_OPEN_MAX);
@@ -689,6 +698,67 @@ static void web_url(char *out, size_t n)
 }
 
 #define NTIMERS 8
+static char peer_node[64], peer_label[64];           /* lock; only for the Show's Drop In text */
+
+struct peer_hello { char body[4096]; size_t len; };   /* web.c's HELLO_MAX */
+
+static int peer_hello_data(void *arg, const void *data, size_t len)
+{
+    struct peer_hello *h = arg;
+    if (len > sizeof h->body - h->len) return -1;
+    memcpy(h->body + h->len, data, len); h->len += len;
+    return 0;
+}
+
+static void lookup_peer_label(const char *node, char label[64])
+{
+    unsigned ip; unsigned char id[8]; char host[INET_ADDRSTRLEN], url[96];
+    if (!core_web_port || arb_member(node, id, &ip) || !inet_ntop(AF_INET, &ip, host, sizeof host)) return;
+    snprintf(url, sizeof url, "http://%s:%d/api/hello", host, core_web_port);
+    struct peer_hello h = { .len = 0 };
+    struct http r = { .url = url, .plain = 1, .lan = 1, .connect_s = 2, .total_s = 2, .data = peer_hello_data, .arg = &h };
+    char err[128];
+    if (http_run(&r, err, sizeof err) != HTTP_OK || r.status != 200) return;
+    struct json j = {0};
+    if (!json_parse(&j, h.body, h.len) && json_streq(&j, json_get(&j, 0, "node"), node)) {
+        const char *keys[] = { "note", "name" };
+        for (size_t i = 0; i < sizeof keys / sizeof keys[0]; i++) {
+            char text[256]; int tok = json_get(&j, 0, keys[i]);
+            if (json_type(&j, tok) != J_STR || !json_str(&j, tok, text, sizeof text)) continue;
+            clean_cut(label, 64, text);
+            if (label[strspn(label, " ")]) break;
+            label[0] = 0;
+        }
+    }
+    json_free(&j);
+}
+
+/* A missing or slow peer never blocks the UI writer. The node stays the fallback until its hello arrives. */
+static void *peer_labels(void *arg)
+{
+    (void)arg;
+    char last[64] = ""; long long next = 0;
+    for (;;) {
+        char node[64], label[64] = "";
+        if (dropin_status(node, sizeof node) == DROPIN_IDLE) node[0] = 0;
+        long long now = mono_ms();
+        if (strcmp(last, node) || (node[0] && now >= next)) {
+            int again = !strcmp(last, node);
+            snprintf(last, sizeof last, "%s", node);
+            next = now + 30000;
+            if (again) { pthread_mutex_lock(&lock); snprintf(label, sizeof label, "%s", peer_label); pthread_mutex_unlock(&lock); }
+            if (node[0]) lookup_peer_label(node, label);    /* (a refresh that fails keeps the label it had) */
+            pthread_mutex_lock(&lock);
+            snprintf(peer_node, sizeof peer_node, "%s", node);
+            snprintf(peer_label, sizeof peer_label, "%s", label);
+            kick();
+            pthread_mutex_unlock(&lock);
+        }
+        sleep(1);
+    }
+    return NULL;
+}
+
 static struct { int mute, dnd, oobe, evol, kiosk, mpage; char timers[300], peer[64], web[96]; struct core_timer run[NTIMERS]; int nrun; } now_s, sent_s;
 static struct core_timer hidden[NTIMERS]; static int nhidden = -1;   /* (the writer's) the list tapped away: -1 none */
 static unsigned tl_seq;                                         /* (the writer's) the last "tl" sent */
@@ -717,6 +787,11 @@ static void read_core(int slow)
     if (nhidden >= 0 && (nhidden != now_s.nrun || memcmp(hidden, now_s.run, sizeof hidden))) nhidden = -1;
     atomic_store(&keep_on, show && (names[0] || (active && nhidden < 0)));
     if (core_call_status(peer, sizeof peer) == CALL_IDLE) peer[0] = 0;      /* a call over: no peer */
+    if (peer[0] && call_claimed() == CALL_DROPIN) {
+        pthread_mutex_lock(&lock);
+        if (!strcmp(peer, peer_node) && peer_label[0]) snprintf(peer, sizeof peer, "%s", peer_label);
+        pthread_mutex_unlock(&lock);
+    }
     clean_cut(now_s.peer, sizeof now_s.peer, peer);           /* (cut to the UI's 64 bytes at a character's edge) */
     if (slow) {                                                   /* every 10 s: what changes rarely */
         now_s.kiosk = kiosk_installed();
@@ -821,10 +896,12 @@ static void *writer(void *arg)
         if (tz_sent != tz_gen) { if (tz[0]) put(&o, "tz %s", tz); tz_sent = tz_gen; }
         if (lang_sent != lang_gen) { char l[16]; core_speech_language(l, sizeof l); put(&o, "lg %s", l[0] ? l : "-"); lang_sent = lang_gen; }
         /* with how long ago it came on: a new UI ends the timed ones (an error's flash, which nothing unsets) by
-         * themselves; one that came and went since the last write: on, then off */
+         * themselves; one that came and went since the last write: on, then off.  The age from a clock read under the
+         * lock: `now` is from before it, and a pattern set in between came out negative ("p+ setup-mode -3"; CI saw it) */
+        long long now_l = mono_ms();
         for (int i = 0; i < npats; i++) {
             if (pats[i].sent == pats[i].gen) continue;
-            if (pats[i].on || (pats[i].came && !pats[i].told)) put(&o, "p+ %s %lld", pats[i].name, now - pats[i].at);
+            if (pats[i].on || (pats[i].came && !pats[i].told)) put(&o, "p+ %s %lld", pats[i].name, now_l - pats[i].at);
             if (!pats[i].on && (pats[i].told || pats[i].came)) put(&o, "p- %s", pats[i].name);
             pats[i].told = pats[i].on; pats[i].came = 0; pats[i].sent = pats[i].gen;
         }
@@ -842,7 +919,7 @@ static void *writer(void *arg)
             if (artn && (img = malloc(artn))) { memcpy(img, art, artn); imgn = artn; }
             send_img = 1; art_sent = art_gen;
         }
-        if (wo_sent != wo_gen) { put(&o, "wo %d %d %d", words_on, timers_show, words_hold); put(&o, "ck %d %d", clock_big, sleep_min); mo_sent = mo_gen - 1; wo_sent = wo_gen; }
+        if (wo_sent != wo_gen) { put(&o, "wo %d %d %d %d", words_on, timers_show, words_hold, words_short); put(&o, "ck %d %d", clock_big, sleep_min); mo_sent = mo_gen - 1; wo_sent = wo_gen; }
         if (mo_sent != mo_gen) { put(&o, "mo %d %d %d", moving, motion_keep, motion_wake); mo_sent = mo_gen; }
         if (words_sent != words_gen) {                          /* (in this order: the UI takes ws as the end of a change) */
             put(&o, "wh %s", heard); put(&o, "wr %s", reply); put(&o, "ws %lld", w_idle ? now - w_idle_at : -1LL);
@@ -911,10 +988,9 @@ static void *writer(void *arg)
         if (fails && ready_at && now - ready_at > 10000) fails = 0;   /* it came up and stayed up */
         if (hungs && ready_at && now - ready_at > 600000) hungs = 0;
         pthread_mutex_lock(&lock);
-        struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts);
         long wait_ms = lv != lv_sent || now - lv_at < 1000 ? LEVEL_MS : 250;   /* (a level that moves: looked at 30 times a
                                                                    second, the band's frames or not; the core's state is read every second anyway) */
-        ts.tv_nsec += wait_ms * 1000000L; ts.tv_sec += ts.tv_nsec / 1000000000L; ts.tv_nsec %= 1000000000L;
+        struct timespec ts = mono_in(wait_ms);
         if (!fifo.n && !dirty) pthread_cond_timedwait(&cv, &lock, &ts);   /* (a change while it wrote: no wait for it) */
         pthread_mutex_unlock(&lock);
     }
@@ -932,6 +1008,7 @@ void screen_start(void)
     if (!go) return;
     marker(screen_ui() ? getpid() : 0);                         /* (one of the last run's goes: its pid is no more) */
     if (screen_ui()) mass_start();
+    if (screen_ui() && !pthread_create(&t, NULL, peer_labels, NULL)) pthread_detach(t);
     for (int i = 0; i < 2; i++) if (!pthread_create(&t, NULL, commands, &cq[i])) pthread_detach(t);
     if (!pthread_create(&t, NULL, writer, NULL)) pthread_detach(t);
 }

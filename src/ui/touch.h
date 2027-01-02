@@ -1,5 +1,6 @@
 /* The touchscreen's evdev node, read beside Android, turned as InputReader turns it: multitouch protocol B, the finger
- * that came first followed (in whichever slot the driver puts it).  Grabbed (EVIOCGRAB) only while the words and timers
+ * that came first followed (in whichever slot the driver puts it).  A panel without ABS_MT_SLOT speaks protocol A
+ * instead (proto_a): one finger, whose down and up BTN_TOUCH tells.  Grabbed (EVIOCGRAB) only while the words and timers
  * cover an app (words.c), so that Android gets none of those touches; let go of when they go, between touches always.  android.c's; on its own so that the PC
  * tests it (tests/unit/touch_test.c, events through a pipe). */
 #ifndef TOUCH_H
@@ -18,6 +19,9 @@ struct touch {
     int slot, id[TOUCH_SLOTS], x[TOUCH_SLOTS], y[TOUCH_SLOTS], x0[TOUCH_SLOTS], y0[TOUCH_SLOTS];
     long long t0[TOUCH_SLOTS], pt0;     /* when each landed, and the one followed */
     int dropped, p, lift, waking, rest, lx, ly, born, later;
+    int proto_a;                        /* no ABS_MT_SLOT (protocol A): BTN_TOUCH says whether a finger is down; the
+                                           driver's tracking id may be one value kept for every touch after the first */
+    int key, was;                       /* BTN_TOUCH now, and in the last report: where such a touch begins and ends */
     int grabbed;                        /* EVIOCGRAB held on fd */
 };
 

@@ -223,43 +223,47 @@ static void pill(struct scene *s, int id, float cx, float cy, float w, const cha
 
 static void caption(struct scene *s, int m, int *used)
 {
-    float w = s->w, h = s->h, y = 0.8f * h, px = U(30); char buf[300] = "";
+    float h = s->h, y = 0.8f * h, px = U(30); char buf[300] = "";
     uint32_t c = FG;
+    /* What the glass leaves at these rows: the whole width on a Show, a chord of the circle on the Spot.  `sx0`/`sw`
+     * stand in for 0/s->w below, which is exactly what they are where the panel is rectangular. */
+    float sx0, sx1; safe_span(s, y - U(20), y + px + U(6), &sx0, &sx1);
+    float sw = sx1 - sx0;
     *used = 1;
     switch (m) {
     case M_TIMER:
-        text(s, ID_FACE + 10, s->timers[0] ? s->timers : "Timer", px, 1, 0.5f * w, 0.3f * w, y - U(15), 1, c, 255);
-        pill(s, ID_FACE + 60, 0.72f * w, y, 0.22f * w, "Stop", 0xFFA51E, A_TIMERSTOP);
+        text(s, ID_FACE + 10, s->timers[0] ? s->timers : "Timer", px, 1, 0.5f * sw, sx0 + 0.3f * sw, y - U(15), 1, c, 255);
+        pill(s, ID_FACE + 60, sx0 + 0.72f * sw, y, 0.22f * sw, "Stop", 0xFFA51E, A_TIMERSTOP);
         break;
     case M_CALL_IN:
-        text(s, ID_FACE + 10, s->peer[0] ? s->peer : "Drop In", px, 1, 0.4f * w, 0.22f * w, y - U(15), 1, c, 255);
-        pill(s, ID_FACE + 60, 0.55f * w, y, 0.2f * w, "Decline", RED, A_HANGUP);
-        pill(s, ID_FACE + 63, 0.8f * w, y, 0.2f * w, "Answer", GREEN, A_ANSWER);
+        text(s, ID_FACE + 10, s->peer[0] ? s->peer : "Drop In", px, 1, 0.4f * sw, sx0 + 0.22f * sw, y - U(15), 1, c, 255);
+        pill(s, ID_FACE + 60, sx0 + 0.55f * sw, y, 0.2f * sw, "Decline", RED, A_HANGUP);
+        pill(s, ID_FACE + 63, sx0 + 0.8f * sw, y, 0.2f * sw, "Answer", GREEN, A_ANSWER);
         break;
     case M_CALL_OUT: case M_CALL:
         snprintf(buf, sizeof buf, m == M_CALL_OUT ? "Calling %s" : "%s", s->peer[0] ? s->peer : "Drop In");
-        text(s, ID_FACE + 10, buf, px, 1, 0.5f * w, 0.3f * w, y - U(15), 1, c, 255);
-        pill(s, ID_FACE + 60, 0.75f * w, y, 0.2f * w, "End", RED, A_HANGUP);
+        text(s, ID_FACE + 10, buf, px, 1, 0.5f * sw, sx0 + 0.3f * sw, y - U(15), 1, c, 255);
+        pill(s, ID_FACE + 60, sx0 + 0.75f * sw, y, 0.2f * sw, "End", RED, A_HANGUP);
         break;
-    case M_MUTE: text(s, ID_FACE + 10, "Microphone off", px, 0, 0.8f * w, w / 2, y - U(15), 1, RED, 255); break;
-    case M_DND: text(s, ID_FACE + 10, "Do not disturb", px, 0, 0.8f * w, w / 2, y - U(15), 1, gfx_scale(VIOLET, 0.8f), 255); break;
+    case M_MUTE: text(s, ID_FACE + 10, "Microphone off", px, 0, 0.8f * sw, sx0 + sw / 2, y - U(15), 1, RED, 255); break;
+    case M_DND: text(s, ID_FACE + 10, "Do not disturb", px, 0, 0.8f * sw, sx0 + sw / 2, y - U(15), 1, gfx_scale(VIOLET, 0.8f), 255); break;
     case M_SETUP:
         snprintf(buf, sizeof buf, "Add %s in Home Assistant", s->name[0] ? s->name : "me");
-        text(s, ID_FACE + 10, buf, px, 0, 0.9f * w, w / 2, y - U(15), 1, c, 255);
+        text(s, ID_FACE + 10, buf, px, 0, 0.9f * sw, sx0 + sw / 2, y - U(15), 1, c, 255);
         break;
     case M_LOGIN:
         snprintf(buf, sizeof buf, "A browser wants in: press %s", s->act[0] ? s->act : "the action button");
-        text(s, ID_FACE + 10, buf, px, 0, 0.92f * w, w / 2, y - U(15), 1, c, 255);
+        text(s, ID_FACE + 10, buf, px, 0, 0.92f * sw, sx0 + sw / 2, y - U(15), 1, c, 255);
         break;
     case M_PLUGIN:                      /* not the login's words.  Two things show this pattern (web.c): a plugin's
                                          * install, which a press accepts, and the note of a copied plugin, which
                                          * the button held for a second takes off; the page that asked says which */
         snprintf(buf, sizeof buf, "Plugins: the settings page says how to use %s", s->act[0] ? s->act : "the action button");
-        text(s, ID_FACE + 10, buf, px, 0, 0.92f * w, w / 2, y - U(15), 1, c, 255);
+        text(s, ID_FACE + 10, buf, px, 0, 0.92f * sw, sx0 + sw / 2, y - U(15), 1, c, 255);
         break;
-    case M_PAIRING: text(s, ID_FACE + 10, "Bluetooth pairing", px, 0, 0.8f * w, w / 2, y - U(15), 1, c, 255); break;
-    case M_RESET: text(s, ID_FACE + 10, "Resetting", px, 0, 0.8f * w, w / 2, y - U(15), 1, c, 255); break;
-    case M_IDENTIFY: text(s, ID_FACE + 10, s->name, px, 1, 0.8f * w, w / 2, y - U(15), 1, c, 255); break;
+    case M_PAIRING: text(s, ID_FACE + 10, "Bluetooth pairing", px, 0, 0.8f * sw, sx0 + sw / 2, y - U(15), 1, c, 255); break;
+    case M_RESET: text(s, ID_FACE + 10, "Resetting", px, 0, 0.8f * sw, sx0 + sw / 2, y - U(15), 1, c, 255); break;
+    case M_IDENTIFY: text(s, ID_FACE + 10, s->name, px, 1, 0.8f * sw, sx0 + sw / 2, y - U(15), 1, c, 255); break;
     default: *used = 0;
     }
 }
@@ -267,7 +271,11 @@ static void caption(struct scene *s, int m, int *used)
 /* the face's bottom line: the track playing, with its own play/pause; a tap anywhere else on it opens the music */
 static void miniplayer(struct scene *s)
 {
-    float w = s->w, h = s->h, y0 = 0.79f * h, y1 = 0.95f * h, x0 = 0.22f * w, x1 = 0.78f * w, ph = y1 - y0;
+    float w = s->w, h = s->h;
+    /* Along the bottom of the glass: kept clear of what a round panel masks there, and everything below follows the
+       bar as placed (on a rectangular panel safe_box hands back the strip it always took) */
+    struct rect b = safe_box(s, (struct rect){ (int)(0.22f * w), (int)(0.79f * h), (int)(0.78f * w), (int)(0.95f * h) });
+    float y0 = (float)b.y0, y1 = (float)b.y1, x0 = (float)b.x0, x1 = (float)b.x1, ph = y1 - y0;
     rrect(s, ID_FACE + 30, x0, y0, x1, y1, ph / 2, pressed(s, A_TOMUSIC, 0) ? 0x2A2E35 : DARK, 255);
     float a = ph - U(12);
     if (!image(s, ID_FACE + 31, &s->art, x0 + U(6), y0 + U(6), a, a, a / 2)) {
@@ -299,13 +307,29 @@ static void big_clock(struct scene *s, int m)
     int player = m == M_IDLE && s->music && (s->title[0] || s->mstate);
     float px = (player ? 0.48f : 0.56f) * h, fit = (float)text_measure(s, "88:88", px, 0);
     if (fit > 0.92f * w) px *= 0.92f * w / fit;
+    float cy = (player ? 0.34f : 0.40f) * h, dpx = 0.085f * h, dbelow = 0.03f * h + dpx;
     const struct ui_text *mask = text_mask(s, clk, px, 0, w);
-    float th = mask ? (float)mask->h : px, cy = (player ? 0.34f : 0.40f) * h;
-    text(s, ID_FACE + 40, clk, px, 0, w, w / 2, cy - th / 2, 1, FG, 255);
-    text(s, ID_FACE + 41, day, 0.085f * h, 0, 0.9f * w, w / 2, cy + th / 2 + 0.03f * h, 1, DIM, 255);
-    if (m == M_MUTE) text(s, ID_FACE + 10, "Microphone off", U(30), 0, 0.8f * w, w / 2, 0.87f * h - U(15), 1, RED, 255);
-    else if (m == M_DND) text(s, ID_FACE + 10, "Do not disturb", U(30), 0, 0.8f * w, w / 2, 0.87f * h - U(15), 1, gfx_scale(VIOLET, 0.8f), 255);
-    else if (player) miniplayer(s);
+    float th = mask ? (float)mask->h : px;
+    /* What the glass leaves where the clock and the date under it stand: all of it on a Show (these are then w and
+     * w / 2, as they were).  A round panel masks the rows above and below the middle away, and these digits are as
+     * wide as they are tall, so what its widest row allows is more than its own rows allow: taken smaller until the
+     * rows it covers leave it the width. */
+    float sx0, sx1;
+    safe_span(s, cy - th / 2, cy + th / 2 + dbelow, &sx0, &sx1);
+    for (int i = 0; s->rrad && fit > sx1 - sx0 && i < 4; i++) {
+        px *= (sx1 - sx0) / fit;
+        mask = text_mask(s, clk, px, 0, w); th = mask ? (float)mask->h : px;
+        fit = (float)text_measure(s, "88:88", px, 0);
+        safe_span(s, cy - th / 2, cy + th / 2 + dbelow, &sx0, &sx1);
+    }
+    float cx = (sx0 + sx1) / 2;
+    text(s, ID_FACE + 40, clk, px, 0, sx1 - sx0, cx, cy - th / 2, 1, FG, 255);
+    text(s, ID_FACE + 41, day, dpx, 0, 0.9f * (sx1 - sx0), cx, cy + th / 2 + 0.03f * h, 1, DIM, 255);
+    if (m == M_MUTE || m == M_DND) {                            /* the words along the bottom of the glass */
+        float wx0, wx1; safe_span(s, 0.87f * h - U(15), 0.87f * h + U(15), &wx0, &wx1);
+        text(s, ID_FACE + 10, m == M_MUTE ? "Microphone off" : "Do not disturb", U(30), 0, 0.8f * (wx1 - wx0),
+             (wx0 + wx1) / 2, 0.87f * h - U(15), 1, m == M_MUTE ? RED : gfx_scale(VIOLET, 0.8f), 255);
+    } else if (player) miniplayer(s);
     if (!s->saver_was) send(s, "log screen saver: the clock, nothing for %d min", (int)(saver_ms(s, m) / 60000));
     s->saver_on = 1;
     hit(s, 0, 0, w, h, A_WAKE, 0);                              /* a touch wakes the face, and does nothing else */
@@ -324,7 +348,12 @@ int face_view(struct scene *s, float dt)
     caption(s, m, &used);
     clock_text(s, clk, sizeof clk);
     if (!used && s->music && (s->title[0] || s->mstate)) miniplayer(s), used = 1;
-    if (used) text(s, ID_FACE + 20, clk, U(33), 0, s->w, s->w - U(28), U(14), 2, DIM, 255);
+    if (used && s->rrad) {                        /* the Shows have this in the top-right corner; a round panel masks
+                                                     that away: along the top of what the glass leaves, at its own size */
+        float pw = (float)text_measure(s, clk, U(33), 0) / 2 + U(8);
+        text(s, ID_FACE + 20, clk, U(33), 0, s->w, (float)s->rcx, fmaxf(U(14), (float)s->rcy - safe_depth(s, pw)),
+             1, DIM, 255);
+    } else if (used) text(s, ID_FACE + 20, clk, U(33), 0, s->w, s->w - U(28), U(14), 2, DIM, 255);
     else text(s, ID_FACE + 20, clk, U(47), 0, s->w, s->w / 2.0f, 0.83f * s->h, 1, DIM, 255);
     if (s->face.poke_at && s->now - s->face.poke_at < POKE_MS + 400) moving = 1;
     return moving;

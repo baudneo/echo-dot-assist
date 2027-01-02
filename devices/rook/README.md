@@ -66,8 +66,61 @@ has only an empty `ban_ui_wakesound`, unless a custom WAV is uploaded on the set
 `pidof`, `timeout`, `awk`, so the build ships a toybox (`tools/toybox.sh`, `TOYBOX := 1` in `device.mk`) that `main.sh`
 puts on the PATH.
 
-The light band is an arc along the lower edge of the round glass (`board.round_px`), 40 rows by default, up to 120
-("Light band" on the settings page). Keep it at 40 or less if you want an Android dialog's buttons reachable.
+So is its way of writing settings. As the user hassmic runs as (uid 1000, `DAEMON_USER`), `settings put system
+screen_off_timeout 300000` writes nothing: the command names the provider no calling package to note the write against, and
+AppOps answers `java.lang.SecurityException: null from uid 1000 not allowed to perform WRITE_SETTINGS` - on stderr as
+"Error while accessing settings provider", with the command exiting 0 (measured 2026-12-27). root and adb's shell get past
+it, which is why `ANDROID_SETTINGS` above works and the band's own timeout did not. The band therefore writes it through
+`scripts/device/settingsctl.dex` - the same command with the package named, `android`, which uid 1000 holds
+(`tools/mksettingsctl.py`, `SETTINGSCTL=1` here; `ring_band.c` asks for it only up to API 22, since the plain command has
+always worked on the newer Android Echos, the Shows on 7.1 and 9).
+
+The light band is an arc along the lower edge of the round glass (`board.round_px`), 10 rows by default, up to 120
+("Light band" on the settings page).
+
+With hassmic's own screen running on the Spot (`SCREEN` here, `src/ui/`), that same setting is how thick the light
+along the edge of the glass is rather than how many rows of strip it takes: `screen.c` hands `board.round_px` to the UI
+as `HMUI_ROUND`, and `android.c` then lays the row of colours the core sends each frame round the edge of that glass -
+`gfx_ring()` in `src/ui/gfx.c`, index 0 at six o'clock and the rest clockwise, every pixel as bright as it is lit and
+no brighter, so a part of the ring that is dark lets what is under it show through. It draws that on a square
+translucent layer above every window (`RING_LAYER`: the light crosses the grip's rows at the top of the glass), and
+says once at start, as `rd <cx> <cy> <r>` (`src/ui/scene.h`), the circle inside the ring where content may go - which it
+logs (`screen: round glass of ...`). The face's clock, its captions and its music bar, the drawer's rows and the
+satellite's own pages lay themselves out inside that circle: the music rail as two columns about its middle rather than
+one down a masked edge, every row of the search keyboard within the chord its own rows leave, and a page's header below
+where the circle begins to cover what stands past the rail. So do the words over every window, what was said and the
+reply and the timers: there they grow from the middle of the glass outwards, centred - a round glass has no straight edge
+to stand text against - every line as wide as the chord its own rows leave and no wider, and the bar along the reply's
+left edge become the same mark along its top. A rectangular Show is given no `rd` at all and keeps its strip of rows along
+the bottom, every one of these exactly where it was. `make unit-ui` checks the ring's pixels and all of these layouts, on
+the Spot's own numbers (`rd 240 224 230` under a 10-row band, so 480 x 454) - measured 2026-12-28 with the rail stood as
+it was, its tiles reached radius 318 where 230 is allowed, which is why none of the five could be read or touched, and
+2026-12-29 on the Spot itself with the words laid out by the panel's box: an ordinary question and reply had 131 px of
+text standing past the safe circle and a long reply 1091, its line ends under the mask, where every case drawn now keeps
+to it (the same pictures, old library and new, photographed off the screen).
+
+The band's rows are still asked for as overscan on a round panel even though our own content no longer needs them: they
+keep another app's buttons above the part of the glass nearest the mask, and swiping along them is how Back works. What
+they cost is `light_band` rows of the UI layer's height.
+
+The panel speaks multitouch protocol A where every Show's speaks B (measured 2026-12-28 with `getevent -lt
+/dev/input/event5`): `mtk-tpd` has no `ABS_MT_SLOT`, reports one contact, and repeats in every report the tracking id it
+gave the first finger — `-1` never comes, which is not even in its declared range (0..10).  Whether a finger is down at
+all is what `BTN_TOUCH` says, and its lift arrives alone in a report.  Read as protocol B the first lift is unseen and
+that gesture never ends, so every touch after it arrives as a move of that one: nothing anywhere can be tapped, and with
+the top edge latched as the drawer's, the panel follows the finger wherever it goes (a `DOWN` only ever comes with the
+first touch after the UI starts).  `touch.c` takes such a panel by its `BTN_TOUCH` (`proto_a`, which its open decides
+from the absbit, `EVIOCGBIT(EV_ABS)` — not from `EVIOCGABS(ABS_MT_SLOT)`, which on this kernel answers an axis the driver
+has not with zeroes instead of an error, so by that the panel looks like protocol B); `make unit-touch` covers both
+protocols, and the Shows' protocol B path is as it was.
+
+Still open on the round screen:
+
+- toasts and the action sheet still lay out by the panel's box (`widgets.c`).
+- what a list carries past the circle - a row's far end, an album grid's outer column - shows only as it scrolls into it.
+  That is allowed on purpose: a person reaches it by scrolling, and nothing that stays put does.
+- `tools/uishot.c` draws rectangular panels only, so no PC picture shows a round one (it would take an `rd` of its own
+  and a mask to draw).
 
 **Known limits**: Amazon's newer Alexa wake word model (the one with a `DETECTION_AUXILIARY` spotter) does not load
 here, the page's copy refuses it ("does not load here"): this firmware's `libpryon` predates it. Its own stock "Alexa" and
